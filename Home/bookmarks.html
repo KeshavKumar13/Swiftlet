@@ -103,6 +103,8 @@
   <div class="hdr-actions">
     <label class="barsw"><span>Bookmarks bar</span>
       <span class="switch"><input type="checkbox" id="barToggle"><span></span></span></label>
+    <label class="barsw"><span>“All bookmarks” button</span>
+      <span class="switch"><input type="checkbox" id="allToggle"><span></span></span></label>
     <div class="menuwrap">
       <button class="btn" id="importBtn">Import ▾</button>
       <div class="menu" id="importMenu">
@@ -438,6 +440,7 @@
   $("importHtml").onclick = function () { $("importMenu").classList.remove("open"); send({ cmd: "import.html" }); };
   $("exportBtn").onclick = function () { send({ cmd: "export.html" }); };
   $("barToggle").onchange = function () { send({ cmd: "bar.toggle", on: this.checked }); };
+  $("allToggle").onchange = function () { send({ cmd: "bar.allbutton", on: this.checked }); };
   function renderSources(items) {
     var box = $("importSources"); box.innerHTML = "";
     if (!items.length) { box.innerHTML = '<div class="mi dis">No other browsers found on this PC</div>'; return; }
@@ -457,6 +460,7 @@
       if (m.type === "init") {
         document.documentElement.classList.toggle("dark", !!m.dark);
         if (m.settings) $("barToggle").checked = !!m.settings.ShowBookmarksBar;
+        if (m.settings) $("allToggle").checked = m.settings.ShowAllBookmarksButton !== false;
       }
       if (m.type === "import.sources") renderSources(m.items || []);
       if (m.type === "import.done") status(m.status || "");

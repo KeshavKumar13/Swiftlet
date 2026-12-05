@@ -91,6 +91,7 @@ namespace Swiftlet
                 var f = Application.OpenForms.Count > 0 ? Application.OpenForms[0] : null;
                 if (f != null && f.InvokeRequired) f.BeginInvoke(apply); else apply();
             };
+            BrowserForm.RotateSession(); // the last run's tabs become "previous session"
             if (importOnly) ImportWizard.ShowSingle();
             else Show(new BrowserForm(startUrl, isPrivate: false, restoreSession: true));
             Backup.Start();

@@ -46,6 +46,7 @@
   input[type=text] { width: 260px; }
   .btn { border: 1px solid var(--border); background: var(--card); color: var(--accent); border-radius: 18px; padding: 7px 16px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
   .btn:hover { background: var(--hover); }
+  .btn:disabled { opacity: .5; cursor: default; }
   .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
   .radio { display: flex; flex-direction: column; gap: 10px; padding: 14px 20px; font-size: 14px; }
   .radio label { display: flex; align-items: center; gap: 10px; }
@@ -65,6 +66,7 @@
   <nav>
     <h1><img src="logo.png" alt="">Settings</h1>
     <a href="#appearance">Appearance</a>
+    <a href="#onstart">On startup</a>
     <a href="#startup">Home page &amp; search</a>
     <a href="#autofill">Passwords &amp; autofill</a>
     <a href="#bookmarks">Bookmarks</a>
@@ -86,8 +88,28 @@
           </div>
           <label class="switch"><input type="checkbox" id="matchSite"><span></span></label>
         </div>
+        <div class="item">
+          <div class="text"><div class="label">Interface sounds</div><div class="sub">A soft tick when menus open and a gentle chime for messages</div></div>
+          <label class="switch"><input type="checkbox" id="sounds"><span></span></label>
+        </div>
       </div>
       <div class="notice" id="restart"><span style="flex:1">Restart Swiftlet to apply the website theme change.</span><button class="btn primary" id="restartBtn">Restart</button></div>
+    </section>
+
+    <section id="onstart">
+      <h2>On startup</h2>
+      <div class="card">
+        <div class="radio">
+          <label><input type="radio" name="startup" value="newtab"> Open the New Tab page</label>
+          <label><input type="radio" name="startup" value="continue"> Continue where you left off <span class="sub" style="margin:0">&nbsp;(reopens your tabs and windows)</span></label>
+          <label><input type="radio" name="startup" value="home"> Open the home page</label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Restore previous session</div>
+            <div class="sub" id="restoreSub">Reopen the tabs and windows from the last time Swiftlet was open. Also in the ⋯ menu.</div></div>
+          <button class="btn" id="restoreSession">Restore</button>
+        </div>
+      </div>
     </section>
 
     <section id="startup">
@@ -337,6 +359,13 @@
     $("engineVer").textContent = "Microsoft Edge WebView2 " + (m.engine || "");
     $("dataDir").textContent = m.dataDir || "";
     $("restart").classList.toggle("show", !!m.restartNeeded);
+    $("sounds").checked = s.UiSounds !== false;
+    var sm = document.querySelector('input[name=startup][value=' + (s.StartupMode || "newtab") + ']');
+    if (sm) sm.checked = true;
+    $("restoreSession").disabled = !m.canRestore;
+    $("restoreSub").textContent = m.canRestore
+      ? "Reopen the tabs and windows from the last time Swiftlet was open. Also in the ⋯ menu."
+      : "Nothing to restore: the previous session is already open or there isn't one yet.";
     $("bkAuto").checked = s.AutoBackup;
     $("bkEvery").value = String(s.BackupIntervalHours || 24);
     if (!$("bkEvery").value) { var o = document.createElement("option"); o.value = s.BackupIntervalHours; o.textContent = "Every " + s.BackupIntervalHours + " hours"; $("bkEvery").appendChild(o); $("bkEvery").value = String(s.BackupIntervalHours); }
@@ -405,6 +434,11 @@
   $("wizard").onclick = function () { send({ cmd: "import.wizard" }); };
   $("importPw").onclick = function () { send({ cmd: "pw.import" }); };
   $("exportPw").onclick = function () { send({ cmd: "pw.export" }); };
+  $("sounds").onchange = function () { s.UiSounds = this.checked; save(); };
+  Array.prototype.forEach.call(document.querySelectorAll("input[name=startup]"), function (r) {
+    r.onchange = function () { if (this.checked) { s.StartupMode = this.value; save(); } };
+  });
+  $("restoreSession").onclick = function () { this.disabled = true; send({ cmd: "session.restore" }); };
   $("bkAuto").onchange = function () { s.AutoBackup = this.checked; $("bkEvery").disabled = $("bkKeep").disabled = !this.checked; save(); };
   $("bkEvery").onchange = function () { s.BackupIntervalHours = parseInt(this.value, 10); save(); };
   $("bkKeep").onchange = function () { s.BackupKeep = parseInt(this.value, 10); save(); };

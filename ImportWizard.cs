@@ -21,7 +21,7 @@ namespace Swiftlet
         readonly CheckBox cbHistory = new CheckBox { Text = "Browsing history", Checked = true, AutoSize = true };
         readonly CheckBox cbSettings = new CheckBox { Text = "Settings (home page and search engine)", Checked = true, AutoSize = true };
         readonly Label status = new Label { AutoSize = false };
-        readonly Button import = new Button(), close = new Button(), pwButton = new Button(), htmlButton = new Button();
+        readonly Button import = new PillButton(), close = new PillButton(), pwButton = new PillButton(), htmlButton = new PillButton();
         List<Importer.Source> sources = new List<Importer.Source>();
 
         /// <summary>Shows the wizard (only one at a time).</summary>
@@ -101,6 +101,7 @@ namespace Swiftlet
         void Style(Button b, string text, bool primary)
         {
             b.Text = text;
+            b.Tag = primary ? "p" : null;
             b.FlatStyle = FlatStyle.Flat;
             b.BackColor = primary ? Theme.Accent : Theme.Toolbar;
             b.ForeColor = primary ? Theme.AccentText : Theme.Text;
@@ -179,7 +180,7 @@ namespace Swiftlet
                 {
                     int n = Vault.ImportCsv(dlg.FileName);
                     Report("Imported " + n + " passwords. They're encrypted in Swiftlet.");
-                    if (MessageBox.Show(this, "Imported " + n + " passwords.\n\nThe CSV file contains your passwords in plain text. Delete it now?",
+                    if (Msg.Show(this, "Imported " + n + " passwords.\n\nThe CSV file contains your passwords in plain text. Delete it now?",
                             "Import into Swiftlet", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                         File.Delete(dlg.FileName);
                 }
@@ -199,7 +200,7 @@ namespace Swiftlet
 
         void ShowPasswordHelp()
         {
-            MessageBox.Show(this,
+            Msg.Show(this,
                 "Chrome / Brave / Vivaldi: open chrome://password-manager/settings → Export passwords\n\n" +
                 "Microsoft Edge: open edge://wallet/passwords → ⋯ → Export passwords\n\n" +
                 "Firefox: open about:logins → ⋯ → Export passwords\n\n" +

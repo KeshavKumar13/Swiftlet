@@ -64,6 +64,29 @@ namespace Swiftlet
         }
         static List<BrowserForm> AllWindows => Application.OpenForms.OfType<BrowserForm>().ToList();
 
+        // Menus over a web page misbehave while the page (another process) holds the keyboard focus:
+        // they can close by themselves on the next mouse move. Park the focus on this invisible button first.
+        readonly Button focusSink = new Button { Location = new Point(-200, -200), Size = new Size(1, 1), TabStop = false };
+        bool focusParked;
+
+        public void ParkFocus()
+        {
+            if (IsDisposed) return;
+            var view = Current?.View;
+            if (view != null && view.ContainsFocus || ActiveControl is WebView2)
+            {
+                focusParked = true;
+                focusSink.Focus();
+            }
+        }
+
+        public void RestoreFocusAfterPopup()
+        {
+            if (IsDisposed || !focusParked) return;
+            focusParked = false;
+            if (ActiveControl == focusSink && Form.ActiveForm == this) Current?.View?.Focus();
+        }
+
         public BrowserForm(string startUrl, bool isPrivate, bool restoreSession)
         {
             this.startUrl = startUrl;
@@ -100,6 +123,7 @@ namespace Swiftlet
             Deactivate += (s, e) => tabStrip.WindowActive = false;
 
             // Dock order: last added docks first (tab strip, toolbar, bookmarks bar, then the page).
+            Controls.Add(focusSink);
             Controls.Add(content);
             Controls.Add(bookmarkBar);
             Controls.Add(navBar);
@@ -230,6 +254,15 @@ namespace Swiftlet
             m.Add(Item("Passwords", null, (s, e) => OpenSingleton(AppEnv.PasswordsUrl)));
             m.Add(Item("Downloads", "Ctrl+J", (s, e) => Current?.Core?.OpenDefaultDownloadDialog()));
             m.Add(Item("Reopen closed tab", "Ctrl+Shift+T", (s, e) => ReopenClosedTab()));
+            var reopenWin = Item("Reopen closed window", null, (s, e) => ReopenClosedWindow());
+            var restoreSess = Item("Restore previous session", null, (s, e) => RestoreLastSession());
+            m.Add(reopenWin);
+            m.Add(restoreSess);
+            mainMenuBtn.DropDownOpening += (s, e) =>
+            {
+                reopenWin.Visible = closedWindows.Count > 0;
+                restoreSess.Visible = !isPrivate && CanRestoreLastSession;
+            };
             m.Add(new ToolStripSeparator());
             m.Add(Item("Find on page…", "Ctrl+F", (s, e) => ShowFind()));
             m.Add(Item("Print…", "Ctrl+P", (s, e) => Current?.Core?.ShowPrintUI(CoreWebView2PrintDialogKind.Browser)));
@@ -476,7 +509,7 @@ namespace Swiftlet
                 AutoToolTip = false,
                 Padding = new Padding(S(6), S(3), S(6), S(3)),
                 Margin = new Padding(S(4), S(1), 0, S(1)),
-                Visible = root.Children.Count > 0
+                Visible = root.Children.Count > 0 && AppSettings.Current.ShowAllBookmarksButton
             };
             allBookmarksBtn.MouseUp += (s, e) =>
             {
@@ -599,8 +632,11 @@ namespace Swiftlet
                 }
             };
             folderPopup = p;
+            ParkFocus();
+            p.FormClosed += (s, e) => BeginInvoke((Action)RestoreFocusAfterPopup);
             p.ShowAt(this, anchor, false);
             PopupGuard.Watch(p);
+            Sounds.Pop();
         }
 
         void OpenAll(Bookmark folder, bool privateWindow)
@@ -644,7 +680,7 @@ namespace Swiftlet
                     cms.Items.Add(Item("Delete folder…", null, (s, e) =>
                     {
                         done();
-                        if (MessageBox.Show(this, "Delete the folder \"" + n.Title + "\"" + (count > 0 ? " and the " + count + " bookmarks inside it" : "") + "?",
+                        if (Msg.Show(this, "Delete the folder \"" + n.Title + "\"" + (count > 0 ? " and the " + count + " bookmarks inside it" : "") + "?",
                                 AppEnv.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                             Bookmarks.Delete(new[] { n.Id });
                     }));
@@ -660,6 +696,12 @@ namespace Swiftlet
                 cms.Items.Add(Item("Delete", null, (s, e) => { done(); Bookmarks.Remove(n); }));
             }
             cms.Items.Add(new ToolStripSeparator());
+            if (n == Bookmarks.Root && popup == null)
+                cms.Items.Add(Item("Hide “All bookmarks” button", null, (s, e) =>
+                {
+                    AppSettings.Current.ShowAllBookmarksButton = false;
+                    AppSettings.Save();
+                }));
             cms.Items.Add(Item("Bookmark manager", "Ctrl+Shift+O", (s, e) => { done(); OpenSingleton(AppEnv.BookmarksUrl); }));
             cms.Closed += (s, e) => BeginInvoke((Action)cms.Dispose);
             cms.Show(screen);
@@ -674,7 +716,7 @@ namespace Swiftlet
                 try { msg = "Imported " + Importer.ImportHtml(dlg.FileName) + " new bookmarks from " + Path.GetFileName(dlg.FileName) + "."; }
                 catch (Exception ex) { msg = "Couldn't import that file: " + ex.Message; }
                 if (page != null) Post(page, new { type = "import.done", status = msg });
-                else MessageBox.Show(this, msg, AppEnv.AppName);
+                else Msg.Show(this, msg, AppEnv.AppName);
             }
         }
 
@@ -687,7 +729,7 @@ namespace Swiftlet
                 try { Importer.ExportHtml(dlg.FileName); msg = "Exported " + Bookmarks.Count + " bookmarks to " + Path.GetFileName(dlg.FileName) + "."; }
                 catch (Exception ex) { msg = "Couldn't export: " + ex.Message; }
                 if (page != null) Post(page, new { type = "import.done", status = msg });
-                else MessageBox.Show(this, msg, AppEnv.AppName);
+                else Msg.Show(this, msg, AppEnv.AppName);
             }
         }
 
@@ -763,6 +805,7 @@ namespace Swiftlet
             tabStrip.Insert(index, tab);
             if (!lazy) StartTab(tab);
             if (select) SelectTab(tab);
+            ScheduleSessionSave();
             return tab;
         }
 
@@ -795,7 +838,7 @@ namespace Swiftlet
             catch (Exception ex)
             {
                 if (!tab.Closed && !IsDisposed)
-                    MessageBox.Show(this, "The page engine failed to start.\n\n" + ex.Message, AppEnv.AppName,
+                    Msg.Show(this, "The page engine failed to start.\n\n" + ex.Message, AppEnv.AppName,
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
@@ -842,7 +885,12 @@ namespace Swiftlet
                 tabStrip.Invalidate();
                 if (tab == Current) UpdateChrome();
             };
-            core.SourceChanged += (s, e) => { if (tab == Current) UpdateChrome(); };
+            core.SourceChanged += (s, e) =>
+            {
+                if (core.Source != "about:blank") tab.Navigating = null; // the real address is known now
+                if (tab == Current) UpdateChrome();
+                ScheduleSessionSave();
+            };
             core.HistoryChanged += (s, e) =>
             {
                 if (tab.LoginPass != null) OfferSave(tab); // single-page apps change history instead of navigating
@@ -853,12 +901,16 @@ namespace Swiftlet
             core.NavigationStarting += (s, e) =>
             {
                 if (tab == Current) ClosePicker();
+                // links opened by the page itself (new tab, typed elsewhere): show where it's going right away
+                if (tab.Navigating == null && (e.IsUserInitiated || string.IsNullOrEmpty(core.Source) || core.Source == "about:blank"))
+                    tab.Navigating = e.Uri;
                 tab.Loading = true;
                 tabStrip.LoadingChanged();
                 if (tab == Current) UpdateChrome();
             };
             core.NavigationCompleted += (s, e) =>
             {
+                tab.Navigating = null;
                 tab.Loading = false;
                 tabStrip.LoadingChanged();
                 if (!isPrivate && e.IsSuccess) History.Add(core.Source, core.DocumentTitle);
@@ -967,12 +1019,14 @@ namespace Swiftlet
 
             if (tabStrip.Tabs.Count == 0)
             {
+                if (!string.IsNullOrEmpty(url)) lastTabsSnapshot = new List<string> { "*" + url };
                 DisposeTab(tab);
                 Close();
                 return;
             }
             if (tab == Current) SelectTab(tabStrip.Tabs[Math.Min(idx, tabStrip.Tabs.Count - 1)]);
             DisposeTab(tab);
+            ScheduleSessionSave();
         }
 
         void DisposeTab(BrowserTab tab)
@@ -989,6 +1043,7 @@ namespace Swiftlet
 
         void ReopenClosedTab()
         {
+            if (closedTabs.Count == 0 && closedWindows.Count > 0) { ReopenClosedWindow(); return; }
             if (closedTabs.Count > 0) AddTab(closedTabs.Pop(), true);
         }
 
@@ -1008,12 +1063,19 @@ namespace Swiftlet
             if (t == null) { AddTab(url, true); return; }
             if (t.Core != null) NavigateTab(t, url);
             else t.PendingUrl = url;
+            UpdateChrome(); // show the new address immediately
         }
 
         static void NavigateTab(BrowserTab tab, string url)
         {
+            tab.Navigating = url;
             try { tab.Core.Navigate(url); }
-            catch (ArgumentException) { tab.Core.Navigate(string.Format(AppSettings.Current.SearchTemplate, Uri.EscapeDataString(url))); }
+            catch (ArgumentException)
+            {
+                url = string.Format(AppSettings.Current.SearchTemplate, Uri.EscapeDataString(url));
+                tab.Navigating = url;
+                tab.Core.Navigate(url);
+            }
         }
 
         void ReloadOrStop()
@@ -1340,7 +1402,7 @@ namespace Swiftlet
         void PageStatus(CoreWebView2 page, string msg)
         {
             if (page != null) { Post(page, new { type = "pw.status", status = msg }); Post(page, new { type = "import.done", status = msg }); }
-            else MessageBox.Show(this, msg, AppEnv.AppName);
+            else Msg.Show(this, msg, AppEnv.AppName);
         }
 
         void ImportPasswordsCsv(CoreWebView2 page)
@@ -1352,7 +1414,7 @@ namespace Swiftlet
                 {
                     int n = Vault.ImportCsv(dlg.FileName);
                     PageStatus(page, "Imported " + n + " passwords.");
-                    if (MessageBox.Show(this, "Imported " + n + " passwords into Swiftlet.\n\nThe CSV file contains your passwords in plain text. Delete it now?",
+                    if (Msg.Show(this, "Imported " + n + " passwords into Swiftlet.\n\nThe CSV file contains your passwords in plain text. Delete it now?",
                             AppEnv.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                         File.Delete(dlg.FileName);
                 }
@@ -1364,7 +1426,7 @@ namespace Swiftlet
         {
             if (Vault.Data.Items.Count == 0) { PageStatus(page, "There are no saved passwords to export."); return; }
             if (!Vault.EnsureUnlocked(this, "Enter your master password to export your passwords.")) return;
-            if (MessageBox.Show(this, "The exported file is NOT encrypted: anyone who opens it can read your passwords.\n\n" +
+            if (Msg.Show(this, "The exported file is NOT encrypted: anyone who opens it can read your passwords.\n\n" +
                     "Import it where you need it, then delete it.", "Export passwords", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             using (var dlg = new SaveFileDialog { Filter = "CSV file (*.csv)|*.csv", FileName = "Swiftlet Passwords.csv", Title = "Export passwords" })
             {
@@ -1410,6 +1472,10 @@ namespace Swiftlet
                 case "bm.delete": Bookmarks.Delete(Ids(m)); return true;
                 case "bar.toggle":
                     AppSettings.Current.ShowBookmarksBar = m.ContainsKey("on") && m["on"] is bool on && on;
+                    AppSettings.Save();
+                    return true;
+                case "bar.allbutton":
+                    AppSettings.Current.ShowAllBookmarksButton = m.ContainsKey("on") && m["on"] is bool on2 && on2;
                     AppSettings.Save();
                     return true;
                 case "bm.update": Bookmarks.Update(Str(m, "id"), Str(m, "title"), Str(m, "url")); return true;
@@ -1514,7 +1580,8 @@ namespace Swiftlet
                 defaultRepo = AppEnv.DefaultUpdateRepo,
                 installed = Updater.IsInstalled,
                 restartNeeded = AppEnv.WantForceDark != AppEnv.ForceDarkActive,
-                backupFolder = Backup.Folder
+                backupFolder = Backup.Folder,
+                canRestore = CanRestoreLastSession
             });
         }
 
@@ -1583,6 +1650,9 @@ namespace Swiftlet
                         }
                     }
                     break;
+                case "session.restore":
+                    RestoreLastSession();
+                    break;
                 case "backup.restore":
                     RestoreFromBackup(core);
                     break;
@@ -1634,10 +1704,10 @@ namespace Swiftlet
             try { info = Backup.ReadInfo(file); }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Couldn't open that backup.\n\n" + ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Msg.Show(this, "Couldn't open that backup.\n\n" + ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            if (info.Items.Count == 0) { MessageBox.Show(this, "That backup is empty.", AppEnv.AppName); return; }
+            if (info.Items.Count == 0) { Msg.Show(this, "That backup is empty.", AppEnv.AppName); return; }
             List<string> chosen;
             using (var d = new RestoreDialog(info, !info.Items.Contains("passwords") || Backup.PasswordsReadable(file)))
             {
@@ -1653,7 +1723,7 @@ namespace Swiftlet
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Couldn't restore.\n\n" + ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Msg.Show(this, "Couldn't restore.\n\n" + ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             Updater.Restart();
@@ -1695,6 +1765,8 @@ namespace Swiftlet
         void ApplySettingsToUi()
         {
             bookmarkBar.Visible = AppSettings.Current.ShowBookmarksBar && !fullscreen;
+            bool wantAll = AppSettings.Current.ShowAllBookmarksButton && Bookmarks.Root.Children.Count > 0;
+            if (allBookmarksBtn != null && allBookmarksBtn.Available != wantAll) { allBookmarksBtn.Available = wantAll; FitBookmarkBar(); }
             navBar.Address.Placeholder = "Search " + AppSettings.Current.SearchName + " or type a URL";
         }
 
@@ -1734,7 +1806,7 @@ namespace Swiftlet
                 {
                     string msg = "Swiftlet is up to date (version " + Updater.CurrentVersion + ").";
                     if (page != null) Post(page, new { type = "update", status = msg });
-                    else if (!silent) MessageBox.Show(this, msg, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    else if (!silent) Msg.Show(this, msg, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
                 pendingRelease = rel;
@@ -1745,7 +1817,7 @@ namespace Swiftlet
             catch (Exception ex)
             {
                 if (page != null) Post(page, new { type = "update", status = "Couldn't check for updates: " + ex.Message });
-                else if (!silent) MessageBox.Show(this, "Couldn't check for updates.\n\n" + ex.Message, AppEnv.AppName,
+                else if (!silent) Msg.Show(this, "Couldn't check for updates.\n\n" + ex.Message, AppEnv.AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
@@ -1754,7 +1826,7 @@ namespace Swiftlet
         {
             var rel = pendingRelease;
             if (rel == null) return;
-            if (MessageBox.Show(this,
+            if (Msg.Show(this,
                     "Swiftlet " + rel.Version + " is available (you have " + Updater.CurrentVersion + ").\n\nInstall it now? Swiftlet will close and reopen with your tabs.",
                     "Update Swiftlet", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
             try
@@ -1765,7 +1837,7 @@ namespace Swiftlet
             catch (Exception ex)
             {
                 updateBtn.Text = "Update";
-                MessageBox.Show(this, "The update failed.\n\n" + ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Msg.Show(this, "The update failed.\n\n" + ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
@@ -2002,7 +2074,7 @@ namespace Swiftlet
                 async (s, e) => await RunExtensionOpAsync(() => extensions.SetEnabledAsync(info.Id, !info.Enabled))));
             items.Add(Item("Remove…", null, async (s, e) =>
             {
-                if (MessageBox.Show(this, "Remove \"" + info.Name + "\" from Swiftlet?", AppEnv.AppName,
+                if (Msg.Show(this, "Remove \"" + info.Name + "\" from Swiftlet?", AppEnv.AppName,
                         MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                     await RunExtensionOpAsync(() => extensions.RemoveAsync(info.Id));
             }));
@@ -2059,7 +2131,7 @@ namespace Swiftlet
             if (string.IsNullOrWhiteSpace(input)) return;
             if (!ExtensionManager.TryParseStoreUrl(input.Trim(), out string kind, out string id))
             {
-                MessageBox.Show(this, "That doesn't look like an extension link.\n\nExample: https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh",
+                Msg.Show(this, "That doesn't look like an extension link.\n\nExample: https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh",
                     AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -2091,7 +2163,7 @@ namespace Swiftlet
             if (installing) return;
             if (!extensions.Ready)
             {
-                MessageBox.Show(this, "The browser is still starting. Try again in a moment.", AppEnv.AppName);
+                Msg.Show(this, "The browser is still starting. Try again in a moment.", AppEnv.AppName);
                 return;
             }
             installing = true;
@@ -2105,10 +2177,10 @@ namespace Swiftlet
             await RefreshAllExtensionsAsync();
 
             if (error != null)
-                MessageBox.Show(this, "Couldn't install this extension.\n\n" + error.Message, AppEnv.AppName,
+                Msg.Show(this, "Couldn't install this extension.\n\n" + error.Message, AppEnv.AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             else
-                MessageBox.Show(this, "\"" + name + "\" was added to Swiftlet.\n\nIts icon is next to the menu button; right-click it for options.",
+                Msg.Show(this, "\"" + name + "\" was added to Swiftlet.\n\nIts icon is next to the menu button; right-click it for options.",
                     AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
@@ -2117,7 +2189,7 @@ namespace Swiftlet
             try { await op(); }
             catch (Exception ex)
             {
-                MessageBox.Show(this, ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Msg.Show(this, ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             await RefreshAllExtensionsAsync();
         }
@@ -2147,15 +2219,15 @@ namespace Swiftlet
                             CoreWebView2BrowsingDataKinds.Cookies | CoreWebView2BrowsingDataKinds.DiskCache;
                     break;
             }
-            if (MessageBox.Show(this, question, AppEnv.AppName, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (Msg.Show(this, question, AppEnv.AppName, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             try
             {
                 if (profile != null) await profile.ClearBrowsingDataAsync(kinds);
                 if (what == "browsing") History.Clear();
                 if (what == "passwords") Vault.DeleteAll();
-                MessageBox.Show(this, "Done.", AppEnv.AppName);
+                Msg.Show(this, "Done.", AppEnv.AppName);
             }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, AppEnv.AppName); }
+            catch (Exception ex) { Msg.Show(this, ex.Message, AppEnv.AppName); }
         }
 
         static void OpenFolder(string path)
@@ -2167,7 +2239,7 @@ namespace Swiftlet
         {
             if (runtimeErrorShown || IsDisposed) return;
             runtimeErrorShown = true;
-            if (MessageBox.Show(this,
+            if (Msg.Show(this,
                     "Swiftlet needs the Microsoft Edge WebView2 Runtime, which is normally built into Windows 10 and 11.\n\nOpen the download page now?",
                     AppEnv.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
             {
@@ -2181,26 +2253,11 @@ namespace Swiftlet
         {
             base.OnShown(e);
             BrowserTab toSelect = null;
-            if (restoreSession)
-            {
-                try
-                {
-                    if (File.Exists(SessionFile))
-                    {
-                        foreach (var raw in File.ReadAllLines(SessionFile))
-                        {
-                            bool sel = raw.StartsWith("*");
-                            string url = sel ? raw.Substring(1) : raw;
-                            if (string.IsNullOrWhiteSpace(url)) continue;
-                            var t = AddTab(url, false, -1, lazy: true);
-                            if (sel) toSelect = t;
-                        }
-                    }
-                }
-                catch { }
-            }
+            if (initialTabs != null) toSelect = AddSessionTabs(initialTabs);
+            else if (restoreSession && AppSettings.Current.StartupMode == "continue") toSelect = RestoreLastSession(fromStartup: true);
             if (startUrl != null) toSelect = AddTab(NormalizeInput(startUrl) ?? AppEnv.NewTabUrl, false);
-            if (tabStrip.Tabs.Count == 0) toSelect = AddTab(AppSettings.Current.HomeUrl, false);
+            if (tabStrip.Tabs.Count == 0)
+                toSelect = AddTab(restoreSession && AppSettings.Current.StartupMode == "home" ? AppSettings.Current.HomeUrl : AppEnv.NewTabUrl, false);
             SelectTab(toSelect ?? tabStrip.Tabs[0]);
 
             if (extensionsStarted) await RefreshExtensionsAsync();
@@ -2225,16 +2282,148 @@ namespace Swiftlet
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
-            // Save the session from the last normal window that closes. Private windows never save.
-            if (isPrivate || AllWindows.Any(w => w != this && !w.isPrivate && !w.IsDisposed && w.Visible)) return;
+            if (e.Cancel || isPrivate) return;
+            // Swiftlet exiting (update, restart, Windows shutting down): keep the session exactly as it was
+            if (e.CloseReason != CloseReason.UserClosing && e.CloseReason != CloseReason.None) { windowClosing = true; return; }
+            bool others = AllWindows.Any(w => w != this && !w.isPrivate && !w.IsDisposed && !w.windowClosing && w.Visible);
+            var mine = SessionLines();
+            windowClosing = true;
+            if (others)
+            {
+                if (mine.Count > 0) closedWindows.Push(mine); // "Reopen closed window"
+                SaveSessionNow();
+            }
+            else SaveSessionNow(mine); // the last window: its tabs are what "Continue where you left off" brings back
+        }
+
+        // ================================================================== sessions
+        //
+        // session.txt is kept up to date while Swiftlet runs (every window, every tab). When Swiftlet starts it
+        // becomes last_session.txt, which "Continue where you left off" or "Restore previous session" opens.
+
+        static readonly string LastSessionFile = Path.Combine(AppEnv.DataDir, "last_session.txt");
+        static readonly Stack<List<string>> closedWindows = new Stack<List<string>>();
+        static bool lastSessionUsed;
+        static System.Windows.Forms.Timer sessionTimer;
+        List<string> initialTabs, lastTabsSnapshot;
+        bool windowClosing;
+
+        /// <summary>Called once when Swiftlet starts, before the first window.</summary>
+        public static void RotateSession()
+        {
             try
             {
-                Directory.CreateDirectory(AppEnv.DataDir);
-                File.WriteAllLines(SessionFile, tabStrip.Tabs
-                    .Where(t => !string.IsNullOrEmpty(t.Url))
-                    .Select(t => (t == Current ? "*" : "") + t.Url));
+                if (File.Exists(SessionFile) && File.ReadAllLines(SessionFile).Any(l => l.Trim().Length > 0 && !l.StartsWith("#")))
+                    File.Copy(SessionFile, LastSessionFile, true);
             }
             catch { }
+        }
+
+        public static bool CanRestoreLastSession => !lastSessionUsed && File.Exists(LastSessionFile);
+
+        List<string> SessionLines()
+        {
+            var lines = tabStrip.Tabs.Where(t => !string.IsNullOrEmpty(t.Url) && t.Url != "about:blank")
+                .Select(t => (t == Current ? "*" : "") + t.Url).ToList();
+            return lines.Count > 0 ? lines : (lastTabsSnapshot ?? lines);
+        }
+
+        void ScheduleSessionSave()
+        {
+            if (isPrivate) return;
+            if (sessionTimer == null)
+            {
+                sessionTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+                sessionTimer.Tick += (s, e) => { sessionTimer.Stop(); SaveSessionNow(); };
+            }
+            sessionTimer.Stop();
+            sessionTimer.Start();
+        }
+
+        /// <summary>Writes every open normal window's tabs. lastWindow: the tabs of the final window being closed.</summary>
+        static void SaveSessionNow(List<string> lastWindow = null)
+        {
+            try
+            {
+                var sb = new List<string>();
+                var groups = lastWindow != null ? new List<List<string>> { lastWindow }
+                    : AllWindows.Where(w => !w.isPrivate && !w.IsDisposed && !w.windowClosing).Select(w => w.SessionLines()).Where(g => g.Count > 0).ToList();
+                if (groups.Count == 0) return;
+                foreach (var g in groups) { sb.Add("#window"); sb.AddRange(g); }
+                Directory.CreateDirectory(AppEnv.DataDir);
+                File.WriteAllLines(SessionFile, sb);
+            }
+            catch { }
+        }
+
+        static List<List<string>> ReadSession(string file)
+        {
+            var groups = new List<List<string>>();
+            if (!File.Exists(file)) return groups;
+            List<string> cur = null;
+            foreach (var raw in File.ReadAllLines(file))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0) continue;
+                if (line.StartsWith("#")) { cur = null; continue; }
+                if (cur == null) { cur = new List<string>(); groups.Add(cur); }
+                cur.Add(line);
+            }
+            return groups;
+        }
+
+        /// <summary>Adds saved tabs (lazily loaded) and returns the one that was selected.</summary>
+        BrowserTab AddSessionTabs(List<string> lines)
+        {
+            BrowserTab toSelect = null, first = null;
+            foreach (var raw in lines)
+            {
+                bool sel = raw.StartsWith("*");
+                string url = sel ? raw.Substring(1) : raw;
+                if (string.IsNullOrWhiteSpace(url)) continue;
+                var t = AddTab(url, false, -1, lazy: true);
+                first = first ?? t;
+                if (sel) toSelect = t;
+            }
+            return toSelect ?? first;
+        }
+
+        /// <summary>Opens the previous session: the first window's tabs here, other windows as new windows.</summary>
+        BrowserTab RestoreLastSession(bool fromStartup = false)
+        {
+            if (!CanRestoreLastSession) return null;
+            var groups = ReadSession(LastSessionFile);
+            lastSessionUsed = true;
+            if (groups.Count == 0) return null;
+            // a lone New Tab page is replaced by the restored tabs
+            var lone = !fromStartup && tabStrip.Tabs.Count == 1 && AppEnv.IsNewTab(tabStrip.Tabs[0].Url) ? tabStrip.Tabs[0] : null;
+            var sel = AddSessionTabs(groups[0]);
+            foreach (var g in groups.Skip(1)) OpenWindowWithTabs(g);
+            if (!fromStartup)
+            {
+                if (sel != null) SelectTab(sel);
+                if (lone != null) CloseTab(lone);
+                RefreshHomePages();
+            }
+            return sel;
+        }
+
+        static void OpenWindowWithTabs(List<string> lines)
+        {
+            var w = new BrowserForm(null, false, false) { initialTabs = lines };
+            SwiftletContext.Show(w);
+        }
+
+        void ReopenClosedWindow()
+        {
+            if (closedWindows.Count > 0) OpenWindowWithTabs(closedWindows.Pop());
+        }
+
+        static void RefreshHomePages()
+        {
+            foreach (var w in AllWindows)
+                foreach (var t in w.tabStrip.Tabs.Where(x => x.Core != null && AppEnv.IsHome(x.Url)))
+                    PostInit(t.Core);
         }
     }
 }

@@ -26,6 +26,9 @@ namespace Swiftlet
         public string HomePage { get; set; } = "";             // empty = New Tab page
         public string SearchEngine { get; set; } = "google";
         public bool ShowBookmarksBar { get; set; } = true;
+        public bool ShowAllBookmarksButton { get; set; } = true;
+        public string StartupMode { get; set; } = "newtab";   // newtab, continue (restore last session), home
+        public bool UiSounds { get; set; } = true;            // soft sounds when menus and messages open
         public bool SavePasswords { get; set; } = true;
         public bool Autofill { get; set; } = true;
         public string UpdateRepo { get; set; } = "";           // GitHub "owner/repo"; empty = the repo this build came from

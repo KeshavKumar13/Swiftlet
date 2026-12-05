@@ -106,7 +106,8 @@ namespace Swiftlet
             var g = e.Graphics;
             g.Clear(Theme.MenuBack);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var p = new Pen(Theme.Border)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+            if (Theme.IsWindows11) using (var p = new Pen(Theme.Border)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+            else Theme.DrawPopupBorder(g, this);
 
             if (items.Count == 0)
             {
@@ -318,9 +319,26 @@ namespace Swiftlet
         public static void Watch(ToolStripDropDown dd)
         {
             if (dd == null || !watched.Add(dd)) return;
+            Theme.RoundCorners(dd);
+            dd.Opening += (s, e) => (FormFor(dd) as BrowserForm)?.ParkFocus();
+            dd.Opened += (s, e) => { if (!(dd.OwnerItem?.Owner is ToolStripDropDown)) Sounds.Pop(); };
+            dd.Closed += (s, e) =>
+            {
+                if (dd.OwnerItem?.Owner is ToolStripDropDown) return; // a submenu closing
+                var f = FormFor(dd) as BrowserForm;
+                f?.BeginInvoke((Action)(() => f.RestoreFocusAfterPopup()));
+            };
             dd.Opened += (s, e) => { menus.Add(dd); Start(); };
             dd.Closed += (s, e) => menus.Remove(dd);
             dd.Disposed += (s, e) => { menus.Remove(dd); watched.Remove(dd); };
+        }
+
+        static Form FormFor(ToolStripDropDown dd)
+        {
+            ToolStripItem owner = dd.OwnerItem;
+            while (owner?.Owner is ToolStripDropDown parent && parent.OwnerItem != null) owner = parent.OwnerItem;
+            return owner?.Owner?.FindForm() ?? (owner?.Owner as ToolStripDropDown as ContextMenuStrip)?.SourceControl?.FindForm()
+                ?? (dd as ContextMenuStrip)?.SourceControl?.FindForm() ?? Form.ActiveForm;
         }
 
         public static void Watch(BookmarkPopup p)

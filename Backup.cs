@@ -344,10 +344,10 @@ namespace Swiftlet
             warn.SetBounds(S(20), y, S(400), S(40));
             Controls.Add(warn);
             y += S(52);
-            var ok = new Button { Text = "Restore", DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = Theme.Accent, ForeColor = Color.White };
+            var ok = new PillButton { Text = "Restore", DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = Theme.Accent, ForeColor = Color.White };
             ok.FlatAppearance.BorderSize = 0;
             ok.SetBounds(S(236), y, S(90), S(32));
-            var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat };
+            var cancel = new PillButton { Text = "Cancel", DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat };
             cancel.FlatAppearance.BorderColor = Theme.Border;
             cancel.SetBounds(S(332), y, S(90), S(32));
             Controls.Add(ok);

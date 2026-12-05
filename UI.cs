@@ -227,15 +227,255 @@ namespace Swiftlet
         [DllImport("dwmapi.dll")]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
-        /// <summary>Rounded corners for menus and popups on Windows 11 (ignored on Windows 10).</summary>
+        [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+
+        /// <summary>Windows 11 rounds popups itself; Windows 10 needs a window region.</summary>
+        public static readonly bool IsWindows11 = Environment.OSVersion.Version.Major >= 10 && Environment.OSVersion.Version.Build >= 22000;
+
+        /// <summary>Corner radius used for menus, popups and dialogs' buttons.</summary>
+        public static int CornerRadius(Control c) => (int)Math.Round(8 * (c.IsHandleCreated ? c.DeviceDpi : 96) / 96.0);
+
+        /// <summary>Rounded corners for menus and popups (Windows 11: by the system; Windows 10: a rounded window region).</summary>
         public static void RoundCorners(Control c)
         {
             void apply()
             {
-                try { int pref = 3; /* DWMWCP_ROUNDSMALL */ DwmSetWindowAttribute(c.Handle, 33, ref pref, sizeof(int)); } catch { }
+                if (IsWindows11)
+                {
+                    try { int pref = 2; /* DWMWCP_ROUND */ DwmSetWindowAttribute(c.Handle, 33, ref pref, sizeof(int)); } catch { }
+                    return;
+                }
+                if (c.Width <= 0 || c.Height <= 0) return;
+                int d = CornerRadius(c) * 2;
+                IntPtr h = CreateRoundRectRgn(0, 0, c.Width + 1, c.Height + 1, d, d);
+                try { var old = c.Region; c.Region = Region.FromHrgn(h); old?.Dispose(); } finally { DeleteObject(h); }
             }
             if (c.IsHandleCreated) apply();
             c.HandleCreated += (s, e) => apply();
+            if (!IsWindows11) c.SizeChanged += (s, e) => apply();
+        }
+
+        /// <summary>Border for a self-drawn popup: rounded to match the window shape.</summary>
+        public static void DrawPopupBorder(Graphics g, Control c)
+        {
+            var old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var p = new Pen(Border))
+            using (var path = Round(new RectangleF(0.5f, 0.5f, c.Width - 2f, c.Height - 2f), CornerRadius(c) - 0.5f))
+                g.DrawPath(p, path);
+            g.SmoothingMode = old;
+        }
+
+        /// <summary>Dark/light colours for a plain dialog and its text boxes, plus the dark title bar.</summary>
+        public static void StyleDialog(Form f)
+        {
+            f.BackColor = Toolbar;
+            f.ForeColor = Text;
+            void walk(Control.ControlCollection cs)
+            {
+                foreach (Control c in cs)
+                {
+                    if (c is TextBox || c is ComboBox || c is ListBox || c is TreeView)
+                    {
+                        c.BackColor = Omnibox;
+                        c.ForeColor = Text;
+                        if (c is TextBox tb) tb.BorderStyle = BorderStyle.FixedSingle;
+                        if (c is TreeView tv) { tv.BorderStyle = BorderStyle.FixedSingle; tv.LineColor = TextFaint; }
+                    }
+                    else if (c is Label || c is CheckBox || c is RadioButton)
+                    {
+                        if (c.ForeColor == SystemColors.GrayText) c.ForeColor = TextMuted;
+                        else if (c.ForeColor == SystemColors.ControlText) c.ForeColor = Text;
+                        if (c is LinkLabel ll) { ll.LinkColor = Accent; ll.ActiveLinkColor = Accent; }
+                    }
+                    walk(c.Controls);
+                }
+            }
+            walk(f.Controls);
+            if (f.IsHandleCreated) ApplyWindowFrame(f); else f.HandleCreated += (s, e) => ApplyWindowFrame(f);
+        }
+    }
+
+    /// <summary>Soft, quiet interface sounds (made in code, no files). Can be turned off in Settings.</summary>
+    static class Sounds
+    {
+        static System.Media.SoundPlayer pop, chime;
+        static DateTime last;
+
+        static System.Media.SoundPlayer Make(double f1, double f2, int ms, double volume)
+        {
+            const int rate = 44100;
+            int n = rate * ms / 1000;
+            var data = new short[n];
+            double phase = 0;
+            for (int i = 0; i < n; i++)
+            {
+                double t = (double)i / n;
+                double f = f1 + (f2 - f1) * t;                       // gentle glide
+                phase += 2 * Math.PI * f / rate;
+                double env = Math.Min(1, i / (rate * 0.004)) * Math.Exp(-5.5 * t); // 4 ms fade-in, soft decay
+                data[i] = (short)(Math.Sin(phase) * env * volume * short.MaxValue);
+            }
+            var ms_ = new System.IO.MemoryStream();
+            var w = new System.IO.BinaryWriter(ms_);
+            w.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + n * 2);
+            w.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt ")); w.Write(16); w.Write((short)1); w.Write((short)1);
+            w.Write(rate); w.Write(rate * 2); w.Write((short)2); w.Write((short)16);
+            w.Write(System.Text.Encoding.ASCII.GetBytes("data")); w.Write(n * 2);
+            foreach (var v in data) w.Write(v);
+            ms_.Position = 0;
+            var player = new System.Media.SoundPlayer(ms_);
+            player.Load();
+            return player;
+        }
+
+        static void Play(ref System.Media.SoundPlayer p, double f1, double f2, int ms, double vol)
+        {
+            if (!AppSettings.Current.UiSounds) return;
+            if ((DateTime.Now - last).TotalMilliseconds < 90) return; // no stutter when menus open in a row
+            last = DateTime.Now;
+            try { if (p == null) p = Make(f1, f2, ms, vol); p.Play(); } catch { }
+        }
+
+        /// <summary>Menus and popups opening: a tiny, soft "tick".</summary>
+        public static void Pop() => Play(ref pop, 1250, 1050, 45, 0.07);
+
+        /// <summary>Messages and confirmations: a soft two-tone chime.</summary>
+        public static void Chime() => Play(ref chime, 740, 990, 140, 0.08);
+    }
+
+    /// <summary>Rounded, themed button used in Swiftlet's dialogs and bars.</summary>
+    class PillButton : Button
+    {
+        bool hover, down;
+
+        public PillButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            FlatStyle = FlatStyle.Flat;
+            Cursor = Cursors.Hand;
+        }
+
+        /// <summary>Filled with the accent colour (also automatic for the dialog's default button).</summary>
+        public bool Primary { get; set; }
+
+        bool IsPrimary => Primary || Tag as string == "p" || (FindForm()?.AcceptButton == this && Text != "Cancel");
+        bool Ghost => FlatAppearance.BorderSize == 0 && !IsPrimary; // icon buttons: no outline, round hover
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            var bg = Parent?.BackColor ?? Theme.Toolbar;
+            g.Clear(bg);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            float radius = Ghost ? Math.Min(r.Width, r.Height) / 2 : Math.Min(r.Height / 2, Theme.CornerRadius(this) + 6);
+            Color fill, text;
+            if (IsPrimary)
+            {
+                fill = !Enabled ? ControlPaint.Light(Theme.Accent, 0.6f) : down ? ControlPaint.Dark(Theme.Accent, 0.12f)
+                     : hover ? ControlPaint.Dark(Theme.Accent, 0.05f) : Theme.Accent;
+                text = Theme.AccentText;
+            }
+            else
+            {
+                fill = down ? Theme.Pressed : hover ? Theme.Hover : (Ghost ? bg : bg);
+                text = Enabled ? (ForeColor == SystemColors.ControlText || ForeColor.IsEmpty ? Theme.Text : ForeColor) : Theme.TextFaint;
+            }
+            using (var path = Theme.Round(r, radius))
+            {
+                using (var b = new SolidBrush(fill)) g.FillPath(b, path);
+                if (!IsPrimary && !Ghost) using (var p = new Pen(Theme.Border)) g.DrawPath(p, path);
+            }
+            if (Focused && ShowFocusCues && !Ghost)
+                using (var p = new Pen(Theme.Accent, 2f))
+                using (var path = Theme.Round(new RectangleF(1.5f, 1.5f, Width - 3.5f, Height - 3.5f), radius))
+                    g.DrawPath(p, path);
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, text,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    /// <summary>Swiftlet's own message box: themed, rounded buttons, a soft chime instead of the Windows "ding".</summary>
+    static class Msg
+    {
+        public static DialogResult Show(string text) => Show(null, text, AppEnv.AppName);
+        public static DialogResult Show(IWin32Window owner, string text) => Show(owner, text, AppEnv.AppName);
+        public static DialogResult Show(string text, string caption) => Show(null, text, caption);
+        public static DialogResult Show(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon = MessageBoxIcon.None,
+            MessageBoxDefaultButton def = MessageBoxDefaultButton.Button1) => Show(null, text, caption, buttons, icon, def);
+
+        public static DialogResult Show(IWin32Window owner, string text, string caption,
+            MessageBoxButtons buttons = MessageBoxButtons.OK, MessageBoxIcon icon = MessageBoxIcon.None,
+            MessageBoxDefaultButton def = MessageBoxDefaultButton.Button1)
+        {
+            var ownerForm = owner as Form ?? (owner as Control)?.FindForm() ?? Form.ActiveForm;
+            int dpi = ownerForm != null && ownerForm.IsHandleCreated ? ownerForm.DeviceDpi : 96;
+            int S(int v) => (int)Math.Round(v * dpi / 96.0);
+            using (var f = new Form())
+            {
+                f.Text = string.IsNullOrEmpty(caption) ? AppEnv.AppName : caption;
+                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                f.MinimizeBox = f.MaximizeBox = false;
+                f.ShowInTaskbar = ownerForm == null;
+                f.StartPosition = ownerForm != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
+                f.Font = new Font("Segoe UI", 9.5f);
+                f.AutoScaleMode = AutoScaleMode.None;
+                if (Theme.AppIcon != null) f.Icon = Theme.AppIcon;
+
+                string glyph = icon == MessageBoxIcon.Warning ? "\uE7BA" : icon == MessageBoxIcon.Error ? "\uEA39"
+                             : icon == MessageBoxIcon.Question ? "\uE9CE" : icon == MessageBoxIcon.Information ? "\uE946" : null;
+                int left = S(22);
+                if (glyph != null)
+                {
+                    var ic = new Label
+                    {
+                        Text = glyph, Font = Theme.Icons(20f), AutoSize = false, Size = new Size(S(36), S(36)),
+                        Location = new Point(S(18), S(20)), TextAlign = ContentAlignment.MiddleCenter,
+                        ForeColor = icon == MessageBoxIcon.Warning ? Color.FromArgb(232, 160, 0) : icon == MessageBoxIcon.Error ? Theme.CloseRed : Theme.Accent
+                    };
+                    f.Controls.Add(ic);
+                    left = S(64);
+                }
+                int maxW = S(420);
+                var size = TextRenderer.MeasureText(text ?? "", f.Font, new Size(maxW, int.MaxValue), TextFormatFlags.WordBreak);
+                var label = new Label { Text = text, AutoSize = false, Location = new Point(left, S(24)), Size = new Size(Math.Max(S(220), size.Width + S(4)), size.Height + S(4)) };
+                f.Controls.Add(label);
+
+                var specs = buttons == MessageBoxButtons.YesNo ? new[] { ("Yes", DialogResult.Yes), ("No", DialogResult.No) }
+                          : buttons == MessageBoxButtons.YesNoCancel ? new[] { ("Yes", DialogResult.Yes), ("No", DialogResult.No), ("Cancel", DialogResult.Cancel) }
+                          : buttons == MessageBoxButtons.OKCancel ? new[] { ("OK", DialogResult.OK), ("Cancel", DialogResult.Cancel) }
+                          : buttons == MessageBoxButtons.RetryCancel ? new[] { ("Retry", DialogResult.Retry), ("Cancel", DialogResult.Cancel) }
+                          : new[] { ("OK", DialogResult.OK) };
+                int defIndex = def == MessageBoxDefaultButton.Button2 ? 1 : def == MessageBoxDefaultButton.Button3 ? 2 : 0;
+                defIndex = Math.Min(defIndex, specs.Length - 1);
+
+                int bw = S(92), bh = S(32), gap = S(8);
+                int width = Math.Max(left + label.Width + S(22), specs.Length * (bw + gap) + S(36));
+                int y = Math.Max(label.Bottom, glyph != null ? S(58) : 0) + S(20);
+                int x = width - S(20) - bw;
+                PillButton defaultBtn = null;
+                for (int i = specs.Length - 1; i >= 0; i--)
+                {
+                    var b = new PillButton { Text = specs[i].Item1, DialogResult = specs[i].Item2, Size = new Size(bw, bh), Location = new Point(x, y), Primary = i == defIndex };
+                    f.Controls.Add(b);
+                    if (i == defIndex) defaultBtn = b;
+                    if (specs[i].Item2 == DialogResult.Cancel || specs[i].Item2 == DialogResult.No || specs.Length == 1) f.CancelButton = b;
+                    x -= bw + gap;
+                }
+                f.AcceptButton = defaultBtn;
+                f.ClientSize = new Size(width, y + bh + S(18));
+                Theme.StyleDialog(f);
+                f.Shown += (s, e) => { defaultBtn?.Focus(); Sounds.Chime(); };
+                return ownerForm != null ? f.ShowDialog(ownerForm) : f.ShowDialog();
+            }
         }
     }
 
@@ -785,6 +1025,7 @@ namespace Swiftlet
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
         {
             if (!(e.ToolStrip is ToolStripDropDown)) return;
+            if (!Theme.IsWindows11) { Theme.DrawPopupBorder(e.Graphics, e.ToolStrip); return; }
             using (var p = new Pen(Theme.Border))
                 e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
         }
@@ -856,7 +1097,7 @@ namespace Swiftlet
     {
         public readonly TextBox Box = new TextBox { BorderStyle = BorderStyle.None };
         readonly Label count = new Label { AutoSize = false, TextAlign = ContentAlignment.MiddleRight };
-        readonly Button prev = new Button(), next = new Button(), close = new Button();
+        readonly Button prev = new PillButton(), next = new PillButton(), close = new PillButton();
 
         public event Action<string, bool> Search;   // text, backwards
         public event Action Closed;

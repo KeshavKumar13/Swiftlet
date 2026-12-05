@@ -389,17 +389,18 @@ document.addEventListener('click', function(e){
                     Location = new Point(S(14), S(14)), Size = new Size(S(392), S(40)), ForeColor = wrong ? Color.Firebrick : SystemColors.ControlText };
                 var box = new TextBox { UseSystemPasswordChar = true, Location = new Point(S(14), S(62)), Width = S(392) };
                 var forgot = new LinkLabel { Text = "Forgot it?", Location = new Point(S(14), S(130)), AutoSize = true };
-                var ok = new Button { Text = "Unlock", DialogResult = DialogResult.OK, Location = new Point(S(232), S(124)), Size = new Size(S(84), S(30)) };
-                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(S(322), S(124)), Size = new Size(S(84), S(30)) };
+                var ok = new PillButton { Text = "Unlock", DialogResult = DialogResult.OK, Location = new Point(S(232), S(124)), Size = new Size(S(84), S(30)) };
+                var cancel = new PillButton { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(S(322), S(124)), Size = new Size(S(84), S(30)) };
                 forgot.Click += (o, e) =>
                 {
-                    if (MessageBox.Show(f, "Without the master password your saved passwords can't be shown.\n\nReset the master password and DELETE all passwords saved in Swiftlet?",
+                    if (Msg.Show(f, "Without the master password your saved passwords can't be shown.\n\nReset the master password and DELETE all passwords saved in Swiftlet?",
                             "Reset password manager", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                     { Vault.Reset(); f.DialogResult = DialogResult.Abort; f.Close(); }
                 };
                 f.Controls.AddRange(new Control[] { msg, box, forgot, ok, cancel });
                 f.AcceptButton = ok; f.CancelButton = cancel;
                 f.Shown += (o, e) => box.Focus();
+                Theme.StyleDialog(f);
                 var r = f.ShowDialog(owner);
                 return r == DialogResult.OK ? box.Text : null;
             }
@@ -419,17 +420,18 @@ document.addEventListener('click', function(e){
                 var p1 = new TextBox { UseSystemPasswordChar = true, Location = new Point(S(14), S(90)), Width = S(392) };
                 var l2 = new Label { Text = "Confirm", Location = new Point(S(14), S(122)), AutoSize = true };
                 var p2 = new TextBox { UseSystemPasswordChar = true, Location = new Point(S(14), S(142)), Width = S(392) };
-                var ok = new Button { Text = "Create", Location = new Point(S(232), S(186)), Size = new Size(S(84), S(30)) };
-                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(S(322), S(186)), Size = new Size(S(84), S(30)) };
+                var ok = new PillButton { Text = "Create", Location = new Point(S(232), S(186)), Size = new Size(S(84), S(30)) };
+                var cancel = new PillButton { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(S(322), S(186)), Size = new Size(S(84), S(30)) };
                 ok.Click += (o, e) =>
                 {
-                    if (p1.Text.Length < 8) { MessageBox.Show(f, "Use at least 8 characters.", "Swiftlet"); return; }
-                    if (p1.Text != p2.Text) { MessageBox.Show(f, "The two passwords don't match.", "Swiftlet"); return; }
+                    if (p1.Text.Length < 8) { Msg.Show(f, "Use at least 8 characters.", "Swiftlet"); return; }
+                    if (p1.Text != p2.Text) { Msg.Show(f, "The two passwords don't match.", "Swiftlet"); return; }
                     f.DialogResult = DialogResult.OK; f.Close();
                 };
                 f.Controls.AddRange(new Control[] { msg, l1, p1, l2, p2, ok, cancel });
                 f.AcceptButton = ok; f.CancelButton = cancel;
                 f.Shown += (o, e) => p1.Focus();
+                Theme.StyleDialog(f);
                 return f.ShowDialog(owner) == DialogResult.OK ? p1.Text : null;
             }
         }
@@ -515,7 +517,7 @@ document.addEventListener('click', function(e){
     class SavePasswordBar : Control
     {
         readonly Label text = new Label { AutoSize = false };
-        readonly Button save = new Button(), never = new Button(), close = new Button();
+        readonly Button save = new PillButton(), never = new PillButton(), close = new PillButton();
         public event Action SaveClicked, NeverClicked, CloseClicked;
 
         public SavePasswordBar()

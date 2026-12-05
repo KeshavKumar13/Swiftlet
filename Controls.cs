@@ -21,7 +21,9 @@ namespace Swiftlet
         public string LoginUrl, LoginUser, LoginPass; // login captured on this tab, waiting to be offered for saving
 
         public CoreWebView2 Core => Ready && !Closed ? View.CoreWebView2 : null;
-        public string Url => Core != null ? Core.Source : PendingUrl;
+        public string Navigating;      // address being opened (shown right away, before the page answers)
+
+        public string Url => Navigating ?? (Core != null ? Core.Source : PendingUrl);
     }
 
     static class InputBox
@@ -43,8 +45,8 @@ namespace Swiftlet
 
                 var label = new Label { Text = prompt, Location = new Point(S(12), S(12)), Size = new Size(S(496), S(36)) };
                 var box = new TextBox { Location = new Point(S(12), S(52)), Width = S(496) };
-                var ok = new Button { Text = okText, DialogResult = DialogResult.OK, Location = new Point(S(332), S(92)), Size = new Size(S(84), S(28)) };
-                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(S(424), S(92)), Size = new Size(S(84), S(28)) };
+                var ok = new PillButton { Text = okText, DialogResult = DialogResult.OK, Location = new Point(S(332), S(92)), Size = new Size(S(84), S(28)) };
+                var cancel = new PillButton { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(S(424), S(92)), Size = new Size(S(84), S(28)) };
                 f.Controls.AddRange(new Control[] { label, box, ok, cancel });
                 f.AcceptButton = ok;
                 f.CancelButton = cancel;
@@ -54,6 +56,7 @@ namespace Swiftlet
                     string clip = Clipboard.GetText().Trim();
                     if (ExtensionManager.TryParseStoreUrl(clip, out _, out _)) box.Text = clip;
                 }
+                Theme.StyleDialog(f);
                 return f.ShowDialog(owner) == DialogResult.OK ? box.Text : null;
             }
         }
@@ -122,7 +125,7 @@ namespace Swiftlet
             {
                 if (!IsDisposed)
                 {
-                    MessageBox.Show(Owner, "Couldn't open the extension popup.\n\n" + ex.Message, AppEnv.AppName,
+                    Msg.Show(Owner, "Couldn't open the extension popup.\n\n" + ex.Message, AppEnv.AppName,
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     SafeClose();
                 }
@@ -199,12 +202,14 @@ namespace Swiftlet
                 foreach (var fd in folders) folder.Items.Add(Bookmarks.PathOf(fd));
                 var current = Bookmarks.ParentOf(b) ?? Bookmarks.Root;
                 folder.SelectedIndex = Math.Max(0, folders.IndexOf(current));
-                var remove = new Button { Text = "Remove", DialogResult = DialogResult.Abort, Location = new Point(S(268), S(140)), Size = new Size(S(84), S(30)) };
-                var done = new Button { Text = "Done", DialogResult = DialogResult.OK, Location = new Point(S(360), S(140)), Size = new Size(S(84), S(30)) };
+                var remove = new PillButton { Text = "Remove", DialogResult = DialogResult.Abort, Location = new Point(S(268), S(140)), Size = new Size(S(84), S(30)) };
+                var done = new PillButton { Text = "Done", DialogResult = DialogResult.OK, Location = new Point(S(360), S(140)), Size = new Size(S(84), S(30)) };
                 f.Controls.AddRange(new Control[] { l1, name, l2, url, l3, folder, remove, done });
                 f.AcceptButton = done;
                 f.CancelButton = done;
                 f.Shown += (o, e) => { name.Focus(); name.SelectAll(); };
+
+                Theme.StyleDialog(f);
 
                 var r = f.ShowDialog(owner);
                 if (r == DialogResult.Abort) { Bookmarks.Remove(b); return false; }
