@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings</title>
+<link rel="icon" href="logo.png">
+<style>
+  :root { --page:#f8fafd; --fg:#1f1f1f; --muted:#5f6368; --card:#fff; --border:#e3e6ea; --hover:#f1f3f4; --accent:#0b57d0; --accent-fg:#fff; --input:#f1f3f4; }
+  :root.dark { --page:#1f1f1f; --fg:#e3e3e3; --muted:#9aa0a6; --card:#2b2c2f; --border:#3c3d40; --hover:#35363a; --accent:#a8c7fa; --accent-fg:#062e6f; --input:#202124; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; background: var(--page); color: var(--fg); }
+  .wrap { display: flex; max-width: 1040px; margin: 0 auto; }
+  nav { width: 230px; padding: 22px 10px; position: sticky; top: 0; height: 100vh; flex: none; }
+  nav h1 { font-size: 22px; font-weight: 500; margin: 0 12px 18px; display: flex; align-items: center; gap: 12px; }
+  nav h1 img { width: 30px; height: 30px; }
+  .about-hero { display: flex; align-items: center; gap: 18px; padding: 22px 20px; }
+  .about-hero img { width: 64px; height: 64px; }
+  .about-hero .name { font-size: 20px; font-weight: 600; }
+  .about-hero .by { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .src { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--border); font-size: 14px; }
+  .src span { flex: 1; }
+  nav a { display: block; padding: 10px 16px; border-radius: 0 20px 20px 0; color: var(--fg); text-decoration: none; font-size: 14px; }
+  nav a:hover { background: var(--hover); }
+  main { flex: 1; padding: 22px 24px 80px; max-width: 760px; }
+  section { margin-bottom: 26px; }
+  section h2 { font-size: 15px; font-weight: 600; margin: 8px 0 10px 4px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .item { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-top: 1px solid var(--border); min-height: 58px; }
+  .item:first-child { border-top: 0; }
+  .item .text { flex: 1; }
+  .item .label { font-size: 14px; }
+  .item .sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 12px; padding: 16px 20px; }
+  .sw { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; color: var(--muted); }
+  .sw i { width: 46px; height: 46px; border-radius: 50%; border: 2px solid var(--border); display: block; }
+  .sw.on i { border: 3px solid var(--accent); }
+  .sw.on { color: var(--fg); font-weight: 600; }
+  /* toggle switch */
+  .switch { position: relative; width: 40px; height: 22px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; background: #b0b4ba; border-radius: 11px; cursor: pointer; transition: .15s; }
+  .switch span::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .15s; }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::before { transform: translateX(18px); background: var(--accent-fg); }
+  select, input[type=text] { font: inherit; font-size: 14px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--input); color: var(--fg); }
+  input[type=text] { width: 260px; }
+  .btn { border: 1px solid var(--border); background: var(--card); color: var(--accent); border-radius: 18px; padding: 7px 16px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { background: var(--hover); }
+  .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  .radio { display: flex; flex-direction: column; gap: 10px; padding: 14px 20px; font-size: 14px; }
+  .radio label { display: flex; align-items: center; gap: 10px; }
+  .notice { display: none; margin: 12px 0 0; padding: 12px 16px; border-radius: 10px; background: rgba(11,87,208,.1); font-size: 13px; align-items: center; gap: 12px; }
+  .notice.show { display: flex; }
+  .status { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+  code { font-family: Consolas, monospace; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <h1><img src="logo.png" alt="">Settings</h1>
+    <a href="#appearance">Appearance</a>
+    <a href="#startup">Home page &amp; search</a>
+    <a href="#autofill">Passwords &amp; autofill</a>
+    <a href="#bookmarks">Bookmarks</a>
+    <a href="#import">Import &amp; export</a>
+    <a href="#privacy">Privacy</a>
+    <a href="#updates">Updates</a>
+    <a href="#about">About Swiftlet</a>
+  </nav>
+  <main>
+    <section id="appearance">
+      <h2>Appearance</h2>
+      <div class="card">
+        <div class="swatches" id="themes"></div>
+        <div class="item">
+          <div class="text">
+            <div class="label">Make websites follow the browser theme</div>
+            <div class="sub">Sites that support dark mode switch with Swiftlet. With a dark theme, sites without dark mode are darkened too (applies after a restart).</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="matchSite"><span></span></label>
+        </div>
+      </div>
+      <div class="notice" id="restart"><span style="flex:1">Restart Swiftlet to apply the website theme change.</span><button class="btn primary" id="restartBtn">Restart</button></div>
+    </section>
+
+    <section id="startup">
+      <h2>Home page &amp; search</h2>
+      <div class="card">
+        <div class="radio">
+          <label><input type="radio" name="home" value="ntp"> New Tab page</label>
+          <label><input type="radio" name="home" value="url"> Custom page &nbsp;<input type="text" id="homeUrl" placeholder="https://example.com"></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Search engine</div><div class="sub">Used in the address bar and on the New Tab page</div></div>
+          <select id="engine">
+            <option value="google">Google</option>
+            <option value="bing">Bing</option>
+            <option value="duckduckgo">DuckDuckGo</option>
+            <option value="brave">Brave Search</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <section id="autofill">
+      <h2>Passwords &amp; autofill</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Offer to save passwords</div><div class="sub">Swiftlet's password manager saves them encrypted on this PC and offers them when you sign in</div></div>
+          <label class="switch"><input type="checkbox" id="pw"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Autofill forms</div><div class="sub">Remembers names, addresses, phone numbers and emails you type into forms</div></div>
+          <label class="switch"><input type="checkbox" id="af"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Manage passwords</div><div class="sub">View, edit, import and export saved passwords (protected by a master password)</div></div>
+          <button class="btn primary" onclick="location.href='passwords.html'">Open</button>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Delete all saved passwords</div></div>
+          <button class="btn" data-clear="passwords">Delete</button>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Delete autofill data</div></div>
+          <button class="btn" data-clear="autofill">Delete</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="bookmarks">
+      <h2>Bookmarks</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Bookmark manager</div>
+            <div class="sub">Organise, import, export and show or hide the bookmarks bar, all in one place (Ctrl+Shift+O)</div></div>
+          <button class="btn primary" onclick="location.href='bookmarks.html'">Open</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="import">
+      <h2>Import &amp; export</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Import wizard</div>
+            <div class="sub">Bring bookmarks, history, settings and passwords from another browser in one go</div></div>
+          <button class="btn primary" id="wizard">Open</button>
+        </div>
+        <div class="item">
+          <div class="text">
+            <div class="label">Import history from another browser</div>
+            <div class="sub">Merged with your Swiftlet history; duplicates are skipped. (Bookmarks are imported in the Bookmark manager.)</div>
+          </div>
+          <button class="btn" id="rescan">Refresh list</button>
+        </div>
+        <div id="sources"><div class="src"><span>Looking for browsers…</span></div></div>
+        <div class="item">
+          <div class="text">
+            <div class="label">Import passwords from a CSV file</div>
+            <div class="sub">Chrome, Edge, Firefox, Brave, Opera, Bitwarden and 1Password can export passwords as CSV.
+              Swiftlet can't read them straight out of other browsers: those browsers lock them so only they can read them.
+              <a href="passwords.html" style="color:var(--accent)">How to export them</a></div>
+          </div>
+          <button class="btn" id="importPw">Choose file…</button>
+        </div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <div class="item">
+          <div class="text"><div class="label">Export history</div><div class="sub">CSV file (time, title, address)</div></div>
+          <button class="btn" id="exportHistory">Export…</button>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Export passwords</div><div class="sub">CSV file that other browsers and password managers can import. Needs your master password.</div></div>
+          <button class="btn" id="exportPw">Export…</button>
+        </div>
+      </div>
+      <div class="notice" id="importStatus"></div>
+    </section>
+
+    <section id="privacy">
+      <h2>Privacy</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Clear browsing data</div><div class="sub">History, cookies and cached files</div></div>
+          <button class="btn" data-clear="browsing">Clear</button>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Private window</div><div class="sub">Nothing is saved after you close it. Ctrl+Shift+N</div></div>
+          <button class="btn" id="private">Open</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="updates">
+      <h2>Updates</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text">
+            <div class="label">Update source (GitHub repository)</div>
+            <div class="sub" id="repoSub">Swiftlet installs new releases published in this repo, e.g. <code>yourname/Swiftlet</code></div>
+          </div>
+          <input type="text" id="repo" placeholder="owner/repo" style="width:220px">
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Check for updates automatically</div><div class="sub">Once a day when Swiftlet starts</div></div>
+          <label class="switch"><input type="checkbox" id="auto"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Swiftlet <span id="ver"></span></div><div class="status" id="updStatus"></div></div>
+          <button class="btn primary" id="check">Check now</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="about">
+      <h2>About Swiftlet</h2>
+      <div class="card">
+        <div class="about-hero">
+          <img src="logo.png" alt="">
+          <div><div class="name">Swiftlet Browser <span id="ver2"></span></div><div class="by">Crafted with ♥ by Keshav Kumar</div></div>
+        </div>
+        <div class="item"><div class="text"><div class="label">Engine</div><div class="sub" id="engineVer"></div></div></div>
+        <div class="item"><div class="text"><div class="label">Data folder</div><div class="sub" id="dataDir"></div></div>
+          <button class="btn" id="openData">Open</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function () {
+  var THEMES = [
+    ["system", "System", "linear-gradient(135deg,#fff 50%,#202124 50%)"],
+    ["light", "Light", "#ffffff"],
+    ["dark", "Dark", "#202124"],
+    ["blue", "Blue", "#d3e3fd"],
+    ["green", "Green", "#c4eacf"],
+    ["purple", "Purple", "#e5dbfa"],
+    ["rose", "Rose", "#fbdae6"]
+  ];
+  var s = null;
+  var $ = function (id) { return document.getElementById(id); };
+  var send = function (m) { if (window.chrome && chrome.webview) chrome.webview.postMessage(m); };
+  var save = function () { send({ cmd: "settings.set", settings: s }); };
+
+  function renderThemes() {
+    var box = $("themes"); box.innerHTML = "";
+    THEMES.forEach(function (t) {
+      var d = document.createElement("div"); d.className = "sw" + (s.Theme === t[0] ? " on" : "");
+      var i = document.createElement("i"); i.style.background = t[2];
+      d.appendChild(i); d.appendChild(document.createTextNode(t[1]));
+      d.onclick = function () { s.Theme = t[0]; save(); renderThemes(); };
+      box.appendChild(d);
+    });
+  }
+
+  function fill(m) {
+    s = m.settings;
+    document.documentElement.classList.toggle("dark", !!m.dark);
+    renderThemes();
+    $("matchSite").checked = s.MatchSiteTheme;
+    $("pw").checked = s.SavePasswords;
+    $("af").checked = s.Autofill;
+    $("engine").value = s.SearchEngine;
+    var custom = !!(s.HomePage && s.HomePage.trim());
+    document.querySelector('input[name=home][value=' + (custom ? "url" : "ntp") + ']').checked = true;
+    if (document.activeElement !== $("homeUrl")) $("homeUrl").value = s.HomePage || "";
+    if (document.activeElement !== $("repo")) $("repo").value = s.UpdateRepo || "";
+    if (m.defaultRepo) {
+      $("repo").placeholder = m.defaultRepo;
+      $("repoSub").textContent = "Updates come from github.com/" + m.defaultRepo + ". Enter another owner/repo only if you publish your own builds.";
+    }
+    $("auto").checked = s.AutoUpdate;
+    $("ver").textContent = m.version || "";
+    $("ver2").textContent = m.version || "";
+    $("engineVer").textContent = "Microsoft Edge WebView2 " + (m.engine || "");
+    $("dataDir").textContent = m.dataDir || "";
+    $("restart").classList.toggle("show", !!m.restartNeeded);
+  }
+
+  $("matchSite").onchange = function () { s.MatchSiteTheme = this.checked; save(); };
+  $("pw").onchange = function () { s.SavePasswords = this.checked; save(); };
+  $("af").onchange = function () { s.Autofill = this.checked; save(); };
+  $("engine").onchange = function () { s.SearchEngine = this.value; save(); };
+  $("auto").onchange = function () { s.AutoUpdate = this.checked; save(); };
+  Array.prototype.forEach.call(document.querySelectorAll("input[name=home]"), function (r) {
+    r.onchange = function () {
+      if (this.value === "ntp") { s.HomePage = ""; save(); }
+      else { $("homeUrl").focus(); }
+    };
+  });
+  $("homeUrl").onchange = function () {
+    var v = this.value.trim();
+    if (v && !/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) v = "https://" + v;
+    this.value = v; s.HomePage = v; save();
+    document.querySelector('input[name=home][value=' + (v ? "url" : "ntp") + ']').checked = true;
+  };
+  $("repo").onchange = function () { s.UpdateRepo = this.value.trim(); save(); };
+  $("check").onclick = function () { save(); $("updStatus").textContent = "Checking…"; send({ cmd: "update.check" }); };
+  $("restartBtn").onclick = function () { send({ cmd: "restart" }); };
+  $("private").onclick = function () { send({ cmd: "private" }); };
+  $("openData").onclick = function () { send({ cmd: "openData" }); };
+  Array.prototype.forEach.call(document.querySelectorAll("[data-clear]"), function (b) {
+    b.onclick = function () { send({ cmd: "clearData", what: this.getAttribute("data-clear") }); };
+  });
+
+  function renderSources(items) {
+    var box = $("sources"); box.innerHTML = "";
+    if (!items.length) { box.innerHTML = '<div class="src"><span>No other browsers found on this PC.</span></div>'; return; }
+    items.forEach(function (it) {
+      var row = document.createElement("div"); row.className = "src";
+      var name = document.createElement("span"); name.textContent = it.name;
+      row.appendChild(name);
+      [["History", "import.history"]].forEach(function (x) {
+        var b = document.createElement("button"); b.className = "btn"; b.textContent = "Import " + x[0].toLowerCase();
+        b.onclick = function () { b.disabled = true; b.textContent = "Importing…"; send({ cmd: x[1], id: it.id }); setTimeout(function () { b.disabled = false; b.textContent = "Import " + x[0].toLowerCase(); }, 1500); };
+        row.appendChild(b);
+      });
+      box.appendChild(row);
+    });
+  }
+  $("rescan").onclick = function () { send({ cmd: "import.list" }); };
+  $("exportHistory").onclick = function () { send({ cmd: "history.export" }); };
+  $("wizard").onclick = function () { send({ cmd: "import.wizard" }); };
+  $("importPw").onclick = function () { send({ cmd: "pw.import" }); };
+  $("exportPw").onclick = function () { send({ cmd: "pw.export" }); };
+
+  var mq = window.matchMedia("(prefers-color-scheme: dark)");
+  document.documentElement.classList.toggle("dark", mq.matches);
+  if (window.chrome && chrome.webview) {
+    chrome.webview.addEventListener("message", function (ev) {
+      var m = ev.data || {};
+      if (m.type === "init" && m.settings) fill(m);
+      if (m.type === "update") $("updStatus").textContent = m.status || "";
+      if (m.type === "import.sources") renderSources(m.items || []);
+      if (m.type === "import.done") { var n = $("importStatus"); n.textContent = m.status || ""; n.classList.add("show"); }
+    });
+    send({ cmd: "init" });
+    send({ cmd: "import.list" });
+  } else {
+    document.querySelector("main").innerHTML = "<p>Open this page inside Swiftlet.</p>";
+  }
+})();
+</script>
+</body>
+</html>

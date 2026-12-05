@@ -1,0 +1,298 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace Swiftlet
+{
+    /// <summary>
+    /// Chrome-style folder dropdown for the bookmarks bar: themed, scrollable (mouse wheel), site icons,
+    /// sub-folders open to the side on hover. Only the first popup takes focus, so the chain stays open.
+    /// </summary>
+    class BookmarkPopup : Form
+    {
+        readonly Bookmark folder;
+        readonly List<Bookmark> items;
+        readonly BookmarkPopup parentPopup;
+        readonly Dictionary<Bookmark, Image> icons = new Dictionary<Bookmark, Image>();
+        readonly Font font = new Font("Segoe UI", 9.5f), glyphFont = Theme.Icons(8f), emptyFont = new Font("Segoe UI", 9f, FontStyle.Italic);
+        readonly Image folderIcon, globeIcon;
+        readonly Timer hoverTimer = new Timer { Interval = 220 };
+        BookmarkPopup child;
+        int scroll, hover = -1;
+        bool closing, dragging;
+        int pressRow = -1;
+        Point pressAt;
+
+        /// <summary>Same format the bookmarks bar uses, so items dragged out of a folder can be dropped on the bar.</summary>
+        public const string DragFormat = "SwiftletBookmarkId";
+
+        public event Action<Bookmark, bool> OpenLink;          // node, in new tab
+        public event Action<Bookmark, Point> ContextRequested; // node, screen point
+
+        public BookmarkPopup(Bookmark folder, BookmarkPopup parentPopup = null)
+        {
+            this.folder = folder;
+            this.parentPopup = parentPopup;
+            items = folder.Children.ToList();
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            BackColor = Theme.MenuBack;
+            folderIcon = Theme.FolderIcon(S(16));
+            globeIcon = Theme.GlobeIcon(S(16));
+            int rows = Math.Max(1, Math.Min(items.Count, MaxRows));
+            ClientSize = new Size(S(320), rows * RowH + S(12));
+            Theme.RoundCorners(this);
+            hoverTimer.Tick += (s, e) => { hoverTimer.Stop(); OpenChildForHover(); };
+        }
+
+        int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+        int RowH => S(32);
+        int MaxRows => Math.Max(5, (Screen.PrimaryScreen.WorkingArea.Height - S(160)) / S(32));
+        int VisibleRows => Math.Max(1, (ClientSize.Height - S(12)) / RowH);
+        int MaxScroll => Math.Max(0, items.Count - VisibleRows);
+
+        /// <summary>Child popups don't take focus; the first popup keeps it (so mouse wheel and Esc work).</summary>
+        protected override bool ShowWithoutActivation => parentPopup != null;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ClassStyle |= 0x20000; // drop shadow
+                if (parentPopup != null) cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+                return cp;
+            }
+        }
+
+        public BookmarkPopup Root => parentPopup == null ? this : parentPopup.Root;
+
+        /// <summary>Show under (or beside) a screen rectangle, kept on screen.</summary>
+        public void ShowAt(Form owner, Rectangle anchor, bool beside)
+        {
+            var wa = Screen.FromRectangle(anchor).WorkingArea;
+            int x = beside ? anchor.Right - S(4) : anchor.Left;
+            int y = beside ? anchor.Top - S(6) : anchor.Bottom + S(2);
+            if (x + Width > wa.Right) x = beside ? anchor.Left - Width + S(4) : wa.Right - Width;
+            if (y + Height > wa.Bottom) y = Math.Max(wa.Top, wa.Bottom - Height);
+            Location = new Point(Math.Max(wa.Left, x), y);
+            Show(owner);
+        }
+
+        Rectangle RowRect(int index) => new Rectangle(S(6), S(6) + (index - scroll) * RowH, ClientSize.Width - S(12) - (MaxScroll > 0 ? S(6) : 0), RowH);
+
+        int RowAt(Point p)
+        {
+            if (items.Count == 0 || p.Y < S(6)) return -1;
+            int i = scroll + (p.Y - S(6)) / RowH;
+            return i >= 0 && i < items.Count && i < scroll + VisibleRows ? i : -1;
+        }
+
+        Image IconFor(Bookmark n)
+        {
+            if (n.IsFolder) return folderIcon;
+            if (!icons.TryGetValue(n, out var img)) { img = n.LoadIcon(); icons[n] = img; }
+            return img ?? globeIcon;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Theme.MenuBack);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var p = new Pen(Theme.Border)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+
+            if (items.Count == 0)
+            {
+                TextRenderer.DrawText(g, "This folder is empty", emptyFont, new Rectangle(S(16), S(6), Width - S(32), RowH),
+                    Theme.TextFaint, TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+                return;
+            }
+            for (int i = scroll; i < Math.Min(items.Count, scroll + VisibleRows); i++)
+            {
+                var n = items[i];
+                var r = RowRect(i);
+                bool open = child != null && child.folder == n;
+                if (i == hover || open) Theme.Fill(g, Theme.MenuHover, r, S(6));
+                int icon = S(16);
+                var img = IconFor(n);
+                if (img != null) g.DrawImage(img, r.Left + S(10), r.Top + (r.Height - icon) / 2, icon, icon);
+                int textRight = r.Right - (n.IsFolder ? S(28) : S(10));
+                TextRenderer.DrawText(g, n.Title ?? n.Url, font, new Rectangle(r.Left + S(36), r.Top, textRight - r.Left - S(36), r.Height),
+                    Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                if (n.IsFolder)
+                    TextRenderer.DrawText(g, "", glyphFont, new Rectangle(r.Right - S(26), r.Top, S(20), r.Height), Theme.TextMuted,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+            }
+            if (MaxScroll > 0)
+            {
+                // slim scroll indicator
+                int track = ClientSize.Height - S(16);
+                int thumb = Math.Max(S(24), track * VisibleRows / items.Count);
+                int y = S(8) + (track - thumb) * scroll / MaxScroll;
+                Theme.Fill(g, Theme.Separator, new RectangleF(ClientSize.Width - S(8), y, S(4), thumb), S(2));
+            }
+        }
+
+        public void ScrollBy(int rows)
+        {
+            int s = Math.Max(0, Math.Min(MaxScroll, scroll + rows));
+            if (s == scroll) return;
+            scroll = s;
+            CloseChild();
+            Invalidate();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            // the focused (first) popup receives the wheel: scroll whichever popup is under the mouse
+            var target = Root.PopupAt(Cursor.Position) ?? this;
+            target.ScrollBy(-e.Delta / 120 * 3);
+        }
+
+        BookmarkPopup PopupAt(Point screen)
+        {
+            if (child != null) { var c = child.PopupAt(screen); if (c != null) return c; }
+            return Bounds.Contains(screen) ? this : null;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            pressRow = e.Button == MouseButtons.Left ? RowAt(e.Location) : -1;
+            pressAt = e.Location;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (pressRow >= 0 && e.Button == MouseButtons.Left)
+            {
+                var ds = SystemInformation.DragSize;
+                if (Math.Abs(e.X - pressAt.X) >= ds.Width || Math.Abs(e.Y - pressAt.Y) >= ds.Height)
+                {
+                    var n = items[pressRow];
+                    pressRow = -1;
+                    dragging = true;
+                    var data = new DataObject();
+                    data.SetData(DragFormat, n.Id);
+                    if (!n.IsFolder) data.SetText(n.Url);
+                    DoDragDrop(data, DragDropEffects.Move | DragDropEffects.Copy | DragDropEffects.Link);
+                    dragging = false;
+                    return;
+                }
+            }
+            int h = RowAt(e.Location);
+            if (h == hover) return;
+            hover = h;
+            Invalidate();
+            hoverTimer.Stop();
+            hoverTimer.Start(); // open/close sub-folder after a short pause, like menus
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hoverTimer.Stop();
+            if (child == null) { hover = -1; Invalidate(); }
+        }
+
+        void OpenChildForHover()
+        {
+            if (hover < 0 || hover >= items.Count) return;
+            var n = items[hover];
+            if (child != null && child.folder == n) return;
+            CloseChild();
+            if (!n.IsFolder) return;
+            OpenChild(hover);
+        }
+
+        void OpenChild(int index)
+        {
+            CloseChild();
+            var n = items[index];
+            child = new BookmarkPopup(n, this);
+            child.OpenLink += (b, tab) => OpenLink?.Invoke(b, tab);
+            child.ContextRequested += (b, p) => ContextRequested?.Invoke(b, p);
+            var r = RowRect(index);
+            child.ShowAt(Owner, RectangleToScreen(r), beside: true);
+            Invalidate();
+        }
+
+        void CloseChild()
+        {
+            if (child == null) return;
+            var c = child;
+            child = null;
+            c.CloseChain();
+            Invalidate();
+        }
+
+        void CloseChain()
+        {
+            if (closing) return;
+            closing = true;
+            CloseChild();
+            Close();
+        }
+
+        /// <summary>Closes every popup in this chain.</summary>
+        public void CloseAll() => Root.CloseChain();
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            pressRow = -1;
+            int i = RowAt(e.Location);
+            if (i < 0) return;
+            var n = items[i];
+            if (e.Button == MouseButtons.Right)
+            {
+                ContextRequested?.Invoke(n, Cursor.Position);
+                return;
+            }
+            if (n.IsFolder) { if (e.Button == MouseButtons.Left) OpenChild(i); return; }
+            bool newTab = e.Button == MouseButtons.Middle || ModifierKeys.HasFlag(Keys.Control);
+            if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Middle)
+            {
+                OpenLink?.Invoke(n, newTab);
+                if (!newTab || e.Button == MouseButtons.Left) CloseAll();
+            }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape) CloseAll();
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            // the first popup lost focus (clicked elsewhere): close everything shortly after
+            if (parentPopup == null && !dragging)
+                BeginInvoke((Action)(() =>
+                {
+                    if (!closing && !dragging && !ContainsFocusOrMouseMenu()) CloseAll();
+                }));
+        }
+
+        bool ContainsFocusOrMouseMenu() => Form.ActiveForm == this;
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            hoverTimer.Dispose();
+            foreach (var img in icons.Values) img?.Dispose();
+            folderIcon?.Dispose();
+            globeIcon?.Dispose();
+            base.OnFormClosed(e);
+        }
+    }
+}

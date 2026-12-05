@@ -1,0 +1,932 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace Swiftlet
+{
+    /// <summary>Colours, fonts and drawing helpers modelled on Chrome's themes. Colours change when a theme is applied.</summary>
+    static class Theme
+    {
+        public static Color Frame, FrameInactive, Toolbar, Text, TextMuted, TextFaint, Accent, AccentText, Border, Separator,
+            Omnibox, OmniboxHover, OmniboxFocus, Hover, Pressed, MenuBack, MenuHover, PrivateFrame;
+        public static readonly Color CloseRed = Color.FromArgb(196, 43, 28);
+        public static bool IsDark { get; private set; }
+        public static string Name { get; private set; } = "";
+
+        static Color C(int r, int g, int b) => Color.FromArgb(r, g, b);
+
+        static bool WindowsUsesDarkApps()
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                    return k != null && k.GetValue("AppsUseLightTheme") is int v && v == 0;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Applies a theme by name. Returns true if the colours changed.</summary>
+        public static bool Apply(string name)
+        {
+            string resolved = name == "system" ? (WindowsUsesDarkApps() ? "dark" : "light") : name;
+            if (resolved == Name) return false;
+            Name = resolved;
+            IsDark = resolved == "dark";
+
+            if (IsDark)
+            {
+                Frame = C(31, 31, 31); FrameInactive = C(43, 43, 45); Toolbar = C(53, 54, 58);
+                Text = C(232, 234, 237); TextMuted = C(199, 202, 207); TextFaint = C(154, 160, 166);
+                Accent = C(138, 180, 248); AccentText = C(6, 46, 111);
+                Border = C(72, 73, 77); Separator = C(110, 113, 118);
+                Omnibox = C(40, 41, 44); OmniboxHover = C(48, 49, 52); OmniboxFocus = C(32, 33, 36);
+                Hover = Color.FromArgb(34, 255, 255, 255); Pressed = Color.FromArgb(60, 255, 255, 255);
+                MenuBack = C(41, 42, 45); MenuHover = C(63, 64, 68); PrivateFrame = C(52, 42, 74);
+                return true;
+            }
+
+            // light family: a tinted frame and omnibox per colour theme
+            Toolbar = Color.White; Text = C(31, 31, 31); TextMuted = C(68, 71, 70); TextFaint = C(117, 117, 117);
+            Border = C(218, 220, 224); Separator = C(160, 166, 174); OmniboxFocus = Color.White; AccentText = Color.White;
+            Hover = Color.FromArgb(20, 0, 0, 0); Pressed = Color.FromArgb(40, 0, 0, 0);
+            MenuBack = Color.White; MenuHover = C(236, 239, 243); PrivateFrame = C(214, 205, 235);
+            switch (resolved)
+            {
+                case "blue":   Frame = C(211, 227, 253); FrameInactive = C(230, 238, 252); Omnibox = C(232, 240, 254); OmniboxHover = C(222, 233, 252); Accent = C(11, 87, 208); break;
+                case "green":  Frame = C(196, 234, 207); FrameInactive = C(224, 243, 229); Omnibox = C(231, 246, 235); OmniboxHover = C(218, 240, 224); Accent = C(19, 115, 51); break;
+                case "purple": Frame = C(229, 219, 250); FrameInactive = C(240, 234, 252); Omnibox = C(243, 237, 253); OmniboxHover = C(234, 226, 251); Accent = C(103, 58, 183); break;
+                case "rose":   Frame = C(251, 218, 230); FrameInactive = C(252, 234, 240); Omnibox = C(253, 238, 243); OmniboxHover = C(250, 226, 235); Accent = C(176, 29, 91); break;
+                default:       Frame = C(223, 228, 234); FrameInactive = C(240, 242, 245); Omnibox = C(237, 240, 244); OmniboxHover = C(229, 232, 237); Accent = C(11, 87, 208); break;
+            }
+            return true;
+        }
+
+        [DllImport("dwmapi.dll", EntryPoint = "DwmSetWindowAttribute")]
+        static extern int DwmSetAttr(IntPtr hwnd, int attr, ref int value, int size);
+
+        /// <summary>Dark window border/shadow on Windows 10/11 when the theme is dark.</summary>
+        public static void ApplyWindowFrame(Form f)
+        {
+            if (!f.IsHandleCreated) return;
+            try { int on = IsDark ? 1 : 0; DwmSetAttr(f.Handle, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, ref on, sizeof(int)); } catch { }
+        }
+
+        // ---------------------------------------------------------------- logo
+
+        static Icon appIcon;
+        static Image logoSource;
+
+        /// <summary>The Swiftlet icon (embedded swiftlet.ico) for windows and dialogs.</summary>
+        public static Icon AppIcon
+        {
+            get
+            {
+                if (appIcon == null)
+                    try { using (var s = typeof(Theme).Assembly.GetManifestResourceStream("swiftlet.ico")) if (s != null) appIcon = new Icon(s); } catch { }
+                return appIcon;
+            }
+        }
+
+        /// <summary>The Swiftlet logo at a given pixel size (from the embedded 256 px PNG).</summary>
+        public static Image Logo(int size)
+        {
+            try
+            {
+                if (logoSource == null)
+                    using (var s = typeof(Theme).Assembly.GetManifestResourceStream("logo.png"))
+                        if (s != null) using (var img = Image.FromStream(s)) logoSource = new Bitmap(img);
+                if (logoSource == null) return null;
+                var bmp = new Bitmap(size, size);
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(logoSource, 0, 0, size, size);
+                }
+                return bmp;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>Generic site icon (globe) for bookmarks whose site has no icon yet.</summary>
+        public static Image GlobeIcon(int size)
+        {
+            var bmp = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(bmp))
+            using (var f = new Font(IconFontName, size * 0.78f, GraphicsUnit.Pixel))
+            using (var b = new SolidBrush(TextMuted))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.DrawString("\uE774", f, b, new RectangleF(0, 0, size, size), sf);
+            }
+            return bmp;
+        }
+
+        /// <summary>The swift from the logo as a path, in 100x100 units (centred near 50,57).</summary>
+        public static GraphicsPath BirdPath()
+        {
+            var p = new GraphicsPath();
+            PointF P(float x, float y) => new PointF(x, y);
+            p.AddBezier(P(50, 26), P(54.5f, 26), P(57.5f, 30), P(57.5f, 35.5f));
+            p.AddBezier(P(57.5f, 35.5f), P(69, 38), P(83, 45), P(96, 60));
+            p.AddBezier(P(96, 60), P(82, 54.5f), P(69, 52.5f), P(58.5f, 54.5f));
+            p.AddLines(new[] { P(58.5f, 54.5f), P(57.5f, 66), P(63, 88), P(50, 74), P(37, 88), P(42.5f, 66), P(41.5f, 54.5f) });
+            p.AddBezier(P(41.5f, 54.5f), P(31, 52.5f), P(18, 54.5f), P(4, 60));
+            p.AddBezier(P(4, 60), P(17, 45), P(31, 38), P(42.5f, 35.5f));
+            p.AddBezier(P(42.5f, 35.5f), P(42.5f, 30), P(45.5f, 26), P(50, 26));
+            p.CloseFigure();
+            return p;
+        }
+
+        /// <summary>Swiftlet's own folder icon: an indigo folder with a small white swift (for bookmark folders).</summary>
+        public static Image FolderIcon(int size)
+        {
+            var bmp = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float u = size / 16f;
+                Color back = IsDark ? Color.FromArgb(129, 140, 248) : Color.FromArgb(79, 70, 229);
+                Color front = IsDark ? Color.FromArgb(125, 190, 250) : Color.FromArgb(59, 130, 246);
+                using (var p = new GraphicsPath())
+                {
+                    p.AddArc(1 * u, 2.5f * u, 2 * u, 2 * u, 180, 90);
+                    p.AddLine(2 * u, 2.5f * u, 6 * u, 2.5f * u);
+                    p.AddLine(6 * u, 2.5f * u, 7.6f * u, 4.2f * u);
+                    p.AddLine(7.6f * u, 4.2f * u, 14 * u, 4.2f * u);
+                    p.AddArc(13 * u, 4.2f * u, 2 * u, 2 * u, 270, 90);
+                    p.AddLine(15 * u, 5.2f * u, 15 * u, 12.5f * u);
+                    p.AddLine(15 * u, 12.5f * u, 1 * u, 12.5f * u);
+                    p.CloseFigure();
+                    using (var b = new SolidBrush(back)) g.FillPath(b, p);
+                }
+                using (var p = Round(new RectangleF(1 * u, 5.6f * u, 14 * u, 8.4f * u), 1.4f * u))
+                using (var b = new SolidBrush(front)) g.FillPath(b, p);
+                if (size >= 14)
+                    using (var bird = BirdPath())
+                    using (var m = new Matrix())
+                    using (var wb = new SolidBrush(Color.FromArgb(240, 255, 255, 255)))
+                    {
+                        // same pose as the logo, small, centred on the folder front
+                        m.Translate(8 * u, 9.9f * u);
+                        m.Rotate(32);
+                        m.Scale(0.075f * u, 0.075f * u);
+                        m.Translate(-50, -57);
+                        bird.Transform(m);
+                        g.FillPath(wb, bird);
+                    }
+            }
+            return bmp;
+        }
+
+        /// <summary>Windows 11 icon font if present, otherwise the Windows 10 one (same code points).</summary>
+        public static readonly string IconFontName = PickIconFont();
+
+        static string PickIconFont()
+        {
+            try
+            {
+                using (var fonts = new InstalledFontCollection())
+                    if (fonts.Families.Any(f => f.Name == "Segoe Fluent Icons")) return "Segoe Fluent Icons";
+            }
+            catch { }
+            return "Segoe MDL2 Assets";
+        }
+
+        public static Font Icons(float size) => new Font(IconFontName, size);
+
+        public static GraphicsPath Round(RectangleF r, float radius)
+        {
+            var p = new GraphicsPath();
+            float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+            if (d <= 0) { p.AddRectangle(r); return p; }
+            p.AddArc(r.Left, r.Top, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        public static void Fill(Graphics g, Color c, RectangleF r, float radius)
+        {
+            var old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var p = Round(r, radius))
+            using (var b = new SolidBrush(c))
+                g.FillPath(b, p);
+            g.SmoothingMode = old;
+        }
+
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        /// <summary>Rounded corners for menus and popups on Windows 11 (ignored on Windows 10).</summary>
+        public static void RoundCorners(Control c)
+        {
+            void apply()
+            {
+                try { int pref = 3; /* DWMWCP_ROUNDSMALL */ DwmSetWindowAttribute(c.Handle, 33, ref pref, sizeof(int)); } catch { }
+            }
+            if (c.IsHandleCreated) apply();
+            c.HandleCreated += (s, e) => apply();
+        }
+    }
+
+    /// <summary>Chrome-style tab strip that is also the window's title bar.</summary>
+    class TabStrip : Control
+    {
+        public readonly List<BrowserTab> Tabs = new List<BrowserTab>();
+        public BrowserTab Selected;
+        public event Action<BrowserTab> TabClicked;
+        public event Action<BrowserTab> TabCloseClicked;
+        public event Action NewTabClicked;
+
+        bool windowActive = true;
+        public bool WindowActive { get => windowActive; set { windowActive = value; Invalidate(); } }
+        public bool IsPrivate;
+
+        int hover = -1;
+        bool hoverClose, hoverNew;
+        int hoverCaption = -1, pressedCaption = -1; // 0 = minimize, 1 = maximize/restore, 2 = close
+        float angle;
+        readonly System.Windows.Forms.Timer spinner = new System.Windows.Forms.Timer { Interval = 40 };
+        readonly Font captionFont = Theme.Icons(7.5f);
+        readonly Font plusFont = Theme.Icons(9f);
+
+        public TabStrip()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+            Font = new Font("Segoe UI", 9f);
+            Height = S(42);
+            spinner.Tick += (s, e) =>
+            {
+                angle = (angle + 24) % 360;
+                if (!Tabs.Exists(t => t.Loading)) spinner.Stop();
+                Invalidate();
+            };
+        }
+
+        int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+        Color FrameColor => IsPrivate ? Theme.PrivateFrame : windowActive ? Theme.Frame : Theme.FrameInactive;
+
+        public void Insert(int index, BrowserTab tab)
+        {
+            if (index < 0 || index > Tabs.Count) Tabs.Add(tab); else Tabs.Insert(index, tab);
+            Invalidate();
+        }
+
+        public void Remove(BrowserTab tab) { Tabs.Remove(tab); hover = -1; Invalidate(); }
+
+        public void LoadingChanged()
+        {
+            if (Tabs.Exists(t => t.Loading)) spinner.Start();
+            Invalidate();
+        }
+
+        // ---------------------------------------------------------------- geometry
+
+        int TabTop => S(8);
+        int CaptionWidth => S(46) * 3;
+
+        int TabWidth()
+        {
+            if (Tabs.Count == 0) return S(240);
+            int avail = Width - S(12) - S(40) - CaptionWidth - S(48); // keep empty space to drag the window
+            return Math.Max(S(48), Math.Min(S(240), avail / Tabs.Count));
+        }
+
+        Rectangle TabRect(int i)
+        {
+            int w = TabWidth();
+            return new Rectangle(S(12) + i * w, TabTop, w, Height - TabTop);
+        }
+
+        Rectangle CloseRect(Rectangle r)
+        {
+            int s = S(20);
+            return new Rectangle(r.Right - S(10) - s, r.Top + (r.Height - s) / 2, s, s);
+        }
+
+        Rectangle NewRect()
+        {
+            int s = S(28);
+            int x = S(12) + Tabs.Count * TabWidth() + S(6);
+            return new Rectangle(x, TabTop + (Height - TabTop - s) / 2, s, s);
+        }
+
+        Rectangle CaptionRect(int i) => new Rectangle(Width - CaptionWidth + i * S(46), 0, S(46), S(34));
+
+        bool ShowClose(int i) => TabRect(i).Width >= S(92) || Tabs[i] == Selected;
+
+        int HitTab(Point p)
+        {
+            for (int i = 0; i < Tabs.Count; i++) if (TabRect(i).Contains(p)) return i;
+            return -1;
+        }
+
+        int HitCaption(Point p)
+        {
+            for (int i = 0; i < 3; i++) if (CaptionRect(i).Contains(p)) return i;
+            return -1;
+        }
+
+        bool IsMaximized => FindForm()?.WindowState == FormWindowState.Maximized;
+
+        // ---------------------------------------------------------------- window dragging
+
+        const int WM_NCHITTEST = 0x84, HTTRANSPARENT = -1;
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == WM_NCHITTEST)
+            {
+                long lp = m.LParam.ToInt64();
+                var p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+                bool topEdge = !IsMaximized && p.Y < S(5);
+                bool onSomething = HitTab(p) >= 0 || NewRect().Contains(p) || HitCaption(p) >= 0;
+                // Empty space and the top resize edge belong to the window: drag, double-click, snap, resize.
+                if (topEdge || !onSomething) m.Result = (IntPtr)HTTRANSPARENT;
+            }
+        }
+
+        // ---------------------------------------------------------------- painting
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(FrameColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            int sel = Tabs.IndexOf(Selected);
+
+            // separators between inactive, un-hovered tabs
+            for (int i = 1; i < Tabs.Count; i++)
+            {
+                if (i == sel || i - 1 == sel || i == hover || i - 1 == hover) continue;
+                var r = TabRect(i);
+                using (var p = new Pen(Theme.Separator))
+                    g.DrawLine(p, r.Left, r.Top + S(9), r.Left, r.Bottom - S(11));
+            }
+
+            for (int i = 0; i < Tabs.Count; i++)
+            {
+                if (i == sel) continue;
+                var r = TabRect(i);
+                if (i == hover)
+                    Theme.Fill(g, Theme.IsDark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(windowActive ? 26 : 16, 0, 0, 0),
+                        new RectangleF(r.Left + S(2), r.Top + S(2), r.Width - S(4), r.Height - S(8)), S(8));
+                DrawTabContent(g, i, r, false);
+            }
+
+            if (sel >= 0)
+            {
+                var r = TabRect(sel);
+                using (var path = ChromeTabShape(r, S(8)))
+                using (var b = new SolidBrush(Theme.Toolbar))
+                    g.FillPath(b, path);
+                DrawTabContent(g, sel, r, true);
+            }
+
+            // "+" new tab button
+            var nr = NewRect();
+            if (hoverNew) Theme.Fill(g, Theme.Hover, nr, nr.Width / 2f);
+            TextRenderer.DrawText(g, "", plusFont, nr, Theme.TextMuted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+            // window buttons
+            string[] glyphs = { "", IsMaximized ? "" : "", "" };
+            for (int i = 0; i < 3; i++)
+            {
+                var cr = CaptionRect(i);
+                Color fore = windowActive ? Theme.Text : Theme.TextFaint;
+                if (i == hoverCaption)
+                {
+                    bool down = pressedCaption == i;
+                    Color back = i == 2 ? (down ? Color.FromArgb(200, Theme.CloseRed) : Theme.CloseRed)
+                                        : (down ? Theme.Pressed : Theme.Hover);
+                    using (var b = new SolidBrush(back)) g.FillRectangle(b, cr);
+                    if (i == 2) fore = Color.White;
+                }
+                TextRenderer.DrawText(g, glyphs[i], captionFont, cr, fore,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        void DrawTabContent(Graphics g, int i, Rectangle r, bool selected)
+        {
+            var t = Tabs[i];
+            int iconSize = S(16);
+            bool compact = r.Width < S(70) && !selected; // very narrow: icon only, centred
+            int iconX = compact ? r.Left + (r.Width - iconSize) / 2 : r.Left + S(14);
+            var ir = new Rectangle(iconX, r.Top + (r.Height - iconSize) / 2 - S(1), iconSize, iconSize);
+
+            if (t.Loading)
+            {
+                using (var p = new Pen(Theme.Accent, Math.Max(2f, S(2))))
+                {
+                    p.StartCap = p.EndCap = LineCap.Round;
+                    g.DrawArc(p, Rectangle.Inflate(ir, -S(1), -S(1)), angle, 260);
+                }
+            }
+            else if (t.Favicon != null) g.DrawImage(t.Favicon, ir);
+            else
+            {
+                // generic globe
+                using (var p = new Pen(Theme.TextFaint, Math.Max(1.2f, DeviceDpi / 80f)))
+                {
+                    var gr = Rectangle.Inflate(ir, -S(1), -S(1));
+                    g.DrawEllipse(p, gr);
+                    g.DrawEllipse(p, gr.Left + gr.Width / 4f, gr.Top, gr.Width / 2f, gr.Height);
+                    g.DrawLine(p, gr.Left, gr.Top + gr.Height / 2f, gr.Right, gr.Top + gr.Height / 2f);
+                }
+            }
+            if (compact) return;
+
+            bool showClose = ShowClose(i);
+            var cr = CloseRect(r);
+            int textLeft = ir.Right + S(8);
+            int textRight = showClose ? cr.Left - S(4) : r.Right - S(8);
+            if (textRight > textLeft)
+            {
+                TextRenderer.DrawText(g, t.Title ?? "", Font,
+                    new Rectangle(textLeft, r.Top - S(1), textRight - textLeft, r.Height),
+                    selected ? Theme.Text : (windowActive ? Theme.TextMuted : Theme.TextFaint),
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis |
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            }
+
+            if (showClose)
+            {
+                if (i == hover && hoverClose) Theme.Fill(g, Theme.Pressed, cr, cr.Width / 2f);
+                float p = S(6.5f);
+                using (var pen = new Pen(Theme.TextMuted, Math.Max(1.3f, DeviceDpi / 74f)))
+                {
+                    pen.StartCap = pen.EndCap = LineCap.Round;
+                    g.DrawLine(pen, cr.Left + p, cr.Top + p, cr.Right - p, cr.Bottom - p);
+                    g.DrawLine(pen, cr.Right - p, cr.Top + p, cr.Left + p, cr.Bottom - p);
+                }
+            }
+        }
+
+        float S(float v) => (float)(v * DeviceDpi / 96.0);
+
+        /// <summary>Rounded top corners plus the outward "flare" curves at the bottom, like Chrome.</summary>
+        static GraphicsPath ChromeTabShape(Rectangle r, int rad)
+        {
+            var p = new GraphicsPath();
+            int d = rad * 2;
+            p.AddArc(r.Left - d, r.Bottom - d, d, d, 90, -90);   // bottom-left flare
+            p.AddArc(r.Left, r.Top, d, d, 180, 90);              // top-left corner
+            p.AddArc(r.Right - d, r.Top, d, d, 270, 90);         // top-right corner
+            p.AddArc(r.Right, r.Bottom - d, d, d, 180, -90);     // bottom-right flare
+            p.CloseFigure();
+            return p;
+        }
+
+        // ---------------------------------------------------------------- mouse
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int h = HitTab(e.Location);
+            bool hc = h >= 0 && ShowClose(h) && CloseRect(TabRect(h)).Contains(e.Location);
+            bool hn = NewRect().Contains(e.Location);
+            int hcap = HitCaption(e.Location);
+            if (h != hover || hc != hoverClose || hn != hoverNew || hcap != hoverCaption)
+            {
+                hover = h; hoverClose = hc; hoverNew = hn; hoverCaption = hcap;
+                Invalidate();
+            }
+
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hover = -1; hoverClose = hoverNew = false; hoverCaption = pressedCaption = -1;
+            Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            pressedCaption = HitCaption(e.Location);
+            if (pressedCaption >= 0) { Invalidate(); return; }
+            int h = HitTab(e.Location);
+            if (h >= 0 && !(ShowClose(h) && CloseRect(TabRect(h)).Contains(e.Location)))
+                TabClicked?.Invoke(Tabs[h]);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            int h = HitTab(e.Location);
+            if (e.Button == MouseButtons.Left && pressedCaption >= 0)
+            {
+                int c = pressedCaption;
+                pressedCaption = -1;
+                Invalidate();
+                var form = FindForm();
+                if (form == null || HitCaption(e.Location) != c) return;
+                hoverCaption = -1;
+                if (c == 0) form.WindowState = FormWindowState.Minimized;
+                else if (c == 1) form.WindowState = IsMaximized ? FormWindowState.Normal : FormWindowState.Maximized;
+                else form.Close();
+                return;
+            }
+            if (e.Button == MouseButtons.Left)
+            {
+                if (h >= 0 && ShowClose(h) && CloseRect(TabRect(h)).Contains(e.Location))
+                {
+                    var t = Tabs[h]; hover = -1; TabCloseClicked?.Invoke(t);
+                }
+                else if (NewRect().Contains(e.Location)) NewTabClicked?.Invoke();
+            }
+            else if (e.Button == MouseButtons.Middle && h >= 0)
+            {
+                var t = Tabs[h]; hover = -1; TabCloseClicked?.Invoke(t);
+            }
+        }
+    }
+
+    /// <summary>Row under the tabs: nav buttons | address box (fills the middle) | extensions and menu.</summary>
+    class NavBar : Panel
+    {
+        public readonly ToolStrip LeftStrip = NewStrip();
+        public readonly ToolStrip RightStrip = NewStrip();
+        public readonly AddressBox Address = new AddressBox();
+
+        static ToolStrip NewStrip() => new ToolStrip
+        {
+            Dock = DockStyle.None,
+            AutoSize = true,
+            LayoutStyle = ToolStripLayoutStyle.HorizontalStackWithOverflow,
+            CanOverflow = false,
+            GripStyle = ToolStripGripStyle.Hidden,
+            Renderer = new FlatRenderer(),
+            BackColor = Theme.Toolbar,
+            Padding = Padding.Empty
+        };
+
+        public NavBar()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.Toolbar;
+            Height = S(46);
+            Controls.Add(LeftStrip);
+            Controls.Add(Address);
+            Controls.Add(RightStrip);
+            LeftStrip.SizeChanged += (s, e) => PerformLayout();
+            RightStrip.SizeChanged += (s, e) => PerformLayout();
+        }
+
+        int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+
+        public void ApplyTheme()
+        {
+            BackColor = LeftStrip.BackColor = RightStrip.BackColor = Theme.Toolbar;
+            Address.ApplyTheme();
+            Invalidate(true);
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            int pad = S(6);
+            var lp = LeftStrip.GetPreferredSize(Size.Empty);
+            var rp = RightStrip.GetPreferredSize(Size.Empty);
+            LeftStrip.SetBounds(pad, (Height - lp.Height) / 2, lp.Width, lp.Height);
+            RightStrip.SetBounds(Width - pad - rp.Width, (Height - rp.Height) / 2, rp.Width, rp.Height);
+            int left = pad + lp.Width + S(6);
+            int right = Width - pad - rp.Width - S(8);
+            int h = S(36);
+            Address.SetBounds(left, (Height - h) / 2, Math.Max(S(80), right - left), h);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (var p = new Pen(Theme.Border))
+                e.Graphics.DrawLine(p, 0, Height - 1, Width, Height - 1);
+        }
+    }
+
+    /// <summary>Rounded "omnibox": site icon on the left, URL text, bookmark star on the right, focus ring.</summary>
+    class AddressBox : Control
+    {
+        public readonly TextBox Box = new TextBox { BorderStyle = BorderStyle.None };
+        readonly Font iconFont = Theme.Icons(9.5f);
+        readonly Font starFont = Theme.Icons(11f);
+        bool hovered, starHover;
+        string glyph = "\uE721";
+        bool showStar, starred;
+
+        public event EventHandler StarClicked;
+
+        /// <summary>Icon shown at the left: search, padlock or info.</summary>
+        public string Glyph { get => glyph; set { if (glyph != value) { glyph = value; Invalidate(); } } }
+        public bool ShowStar { get => showStar; set { if (showStar != value) { showStar = value; PerformLayout(); Invalidate(); } } }
+        public bool Starred { get => starred; set { if (starred != value) { starred = value; Invalidate(); } } }
+        Image logo;
+        bool showLogo;
+        public Image Logo { get => logo; set { logo = value; Invalidate(); } }
+        public bool ShowLogo { get => showLogo; set { if (showLogo != value) { showLogo = value; Invalidate(); } } }
+
+        string placeholder = "Search Google or type a URL";
+        public string Placeholder
+        {
+            get => placeholder;
+            set { placeholder = value; if (Box.IsHandleCreated) SendMessage(Box.Handle, 0x1501, (IntPtr)1, value); }
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+        public AddressBox()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Box.Font = new Font("Segoe UI", 10.5f);
+            Controls.Add(Box);
+            ApplyTheme();
+            Box.GotFocus += (s, e) => { Box.BackColor = Theme.OmniboxFocus; Invalidate(); };
+            Box.LostFocus += (s, e) => { Box.BackColor = hovered ? Theme.OmniboxHover : Theme.Omnibox; Invalidate(); };
+            Box.MouseEnter += (s, e) => SetHover(true);
+            Box.MouseLeave += (s, e) => SetHover(ClientRectangle.Contains(PointToClient(MousePosition)));
+            // grey placeholder text, like Chrome's "Search Google or type a URL" (EM_SETCUEBANNER)
+            Box.HandleCreated += (s, e) => SendMessage(Box.Handle, 0x1501, (IntPtr)1, placeholder);
+            Cursor = Cursors.IBeam;
+        }
+
+        public void ApplyTheme()
+        {
+            Box.ForeColor = Theme.Text;
+            Box.BackColor = Box.Focused ? Theme.OmniboxFocus : hovered ? Theme.OmniboxHover : Theme.Omnibox;
+            Invalidate();
+        }
+
+        void SetHover(bool on)
+        {
+            if (hovered == on) return;
+            hovered = on;
+            if (!Box.Focused) Box.BackColor = on ? Theme.OmniboxHover : Theme.Omnibox;
+            Invalidate();
+        }
+
+        int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+        Rectangle StarRect => new Rectangle(Width - S(38), (Height - S(30)) / 2, S(30), S(30));
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); SetHover(true); }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            starHover = false;
+            SetHover(ClientRectangle.Contains(PointToClient(MousePosition)));
+            Invalidate();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool h = showStar && StarRect.Contains(e.Location);
+            Cursor = h ? Cursors.Default : Cursors.IBeam;
+            if (h != starHover) { starHover = h; Invalidate(); }
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            int h = Box.PreferredHeight;
+            int right = showStar ? S(44) : S(16);
+            Box.SetBounds(S(40), (Height - h) / 2, Math.Max(10, Width - S(40) - right), h);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (showStar && StarRect.Contains(e.Location)) { StarClicked?.Invoke(this, EventArgs.Empty); return; }
+            Box.Focus();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Parent?.BackColor ?? Theme.Toolbar);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            Color fill = Box.Focused ? Theme.OmniboxFocus : hovered ? Theme.OmniboxHover : Theme.Omnibox;
+            using (var path = Theme.Round(r, r.Height / 2))
+            {
+                using (var b = new SolidBrush(fill)) g.FillPath(b, path);
+                if (Box.Focused)
+                    using (var p = new Pen(Theme.Accent, Math.Max(1.6f, DeviceDpi / 60f))) g.DrawPath(p, path);
+            }
+            var ir = new Rectangle(S(10), 0, S(24), Height);
+            if (showLogo && logo != null)
+                g.DrawImage(logo, ir.Left + (ir.Width - logo.Width) / 2, (Height - logo.Height) / 2, logo.Width, logo.Height);
+            else
+                TextRenderer.DrawText(g, glyph, iconFont, ir, Theme.TextMuted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            if (showStar)
+            {
+                var sr = StarRect;
+                if (starHover) Theme.Fill(g, Theme.Hover, sr, sr.Width / 2f);
+                TextRenderer.DrawText(g, starred ? "\uE735" : "\uE734", starFont, sr, starred ? Theme.Accent : Theme.TextMuted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+        }
+    }
+
+    class MenuColors : ProfessionalColorTable
+    {
+        public override Color MenuBorder => Theme.Border;
+        public override Color MenuItemBorder => Theme.MenuHover;
+        public override Color MenuItemSelected => Theme.MenuHover;
+        public override Color MenuItemSelectedGradientBegin => Theme.MenuHover;
+        public override Color MenuItemSelectedGradientEnd => Theme.MenuHover;
+        public override Color MenuItemPressedGradientBegin => Theme.MenuHover;
+        public override Color MenuItemPressedGradientMiddle => Theme.MenuHover;
+        public override Color MenuItemPressedGradientEnd => Theme.MenuHover;
+        public override Color ToolStripDropDownBackground => Theme.MenuBack;
+        public override Color ImageMarginGradientBegin => Theme.MenuBack;
+        public override Color ImageMarginGradientMiddle => Theme.MenuBack;
+        public override Color ImageMarginGradientEnd => Theme.MenuBack;
+        public override Color SeparatorDark => Theme.Border;
+        public override Color SeparatorLight => Theme.MenuBack;
+        public override Color CheckBackground => Theme.MenuHover;
+        public override Color CheckSelectedBackground => Theme.MenuHover;
+        public override Color CheckPressedBackground => Theme.MenuHover;
+        public override Color ButtonSelectedBorder => Theme.MenuHover;
+    }
+
+    /// <summary>Flat look: round hover circles on toolbar buttons, clean white menus with rounded highlights.</summary>
+    class FlatRenderer : ToolStripProfessionalRenderer
+    {
+        public FlatRenderer() : base(new MenuColors()) { RoundedEdges = false; }
+
+        protected override void Initialize(ToolStrip toolStrip)
+        {
+            base.Initialize(toolStrip);
+            toolStrip.ShowItemToolTips = false; // no hover text on toolbars, the bookmarks bar or menus
+        }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            if (!(e.ToolStrip is ToolStripDropDown)) return;
+            using (var p = new Pen(Theme.Border))
+                e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+        }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            using (var b = new SolidBrush(e.ToolStrip is ToolStripDropDown ? Theme.MenuBack : e.ToolStrip.BackColor))
+                e.Graphics.FillRectangle(b, e.AffectedBounds);
+        }
+
+        protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
+        {
+            using (var b = new SolidBrush(Theme.MenuBack)) e.Graphics.FillRectangle(b, e.AffectedBounds);
+        }
+
+        protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e) => RenderRound(e);
+        protected override void OnRenderDropDownButtonBackground(ToolStripItemRenderEventArgs e) => RenderRound(e);
+
+        static void RenderRound(ToolStripItemRenderEventArgs e)
+        {
+            var item = e.Item;
+            var r = new RectangleF(1, 1, item.Width - 2, item.Height - 2);
+            if (item.Tag as string == "accent")
+            {
+                Color c = item.Pressed ? ControlPaint.Dark(item.BackColor, 0.15f)
+                        : item.Selected ? ControlPaint.Dark(item.BackColor, 0.05f) : item.BackColor;
+                Theme.Fill(e.Graphics, c, r, r.Height / 2);
+                return;
+            }
+            bool open = item is ToolStripDropDownItem dd && dd.DropDown.Visible;
+            if (item.Pressed || open) Theme.Fill(e.Graphics, Theme.Pressed, r, Math.Min(r.Width, r.Height) / 2);
+            else if (item.Selected && item.Enabled) Theme.Fill(e.Graphics, Theme.Hover, r, Math.Min(r.Width, r.Height) / 2);
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.IsOnDropDown) { base.OnRenderMenuItemBackground(e); return; }
+            if (!e.Item.Selected || !e.Item.Enabled) return;
+            var r = new RectangleF(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+            Theme.Fill(e.Graphics, Theme.MenuHover, r, 6);
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            if (!e.Item.IsOnDropDown) { base.OnRenderSeparator(e); return; }
+            int y = e.Item.Height / 2;
+            using (var p = new Pen(Theme.Border)) e.Graphics.DrawLine(p, 8, y, e.Item.Width - 8, y);
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            if (e.Item.Tag as string == "accent") e.TextColor = Theme.AccentText;
+            else e.TextColor = e.Item.Enabled ? Theme.Text : Theme.TextFaint;
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+        {
+            e.ArrowColor = Theme.TextMuted;
+            base.OnRenderArrow(e);
+        }
+    }
+}
+
+namespace Swiftlet
+{
+    /// <summary>Chrome-style find bar that floats at the top-right of the page.</summary>
+    class FindBar : Control
+    {
+        public readonly TextBox Box = new TextBox { BorderStyle = BorderStyle.None };
+        readonly Label count = new Label { AutoSize = false, TextAlign = ContentAlignment.MiddleRight };
+        readonly Button prev = new Button(), next = new Button(), close = new Button();
+
+        public event Action<string, bool> Search;   // text, backwards
+        public event Action Closed;
+
+        public FindBar()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+            Size = new Size(S(380), S(48));
+            Box.Font = new Font("Segoe UI", 10f);
+            count.Font = new Font("Segoe UI", 9f);
+            var icons = Theme.Icons(9f);
+            SetupButton(prev, "", "Previous (Shift+Enter)", icons, () => Search?.Invoke(Box.Text, true));
+            SetupButton(next, "", "Next (Enter)", icons, () => Search?.Invoke(Box.Text, false));
+            SetupButton(close, "", "Close (Esc)", icons, () => Closed?.Invoke());
+            Controls.AddRange(new Control[] { Box, count, prev, next, close });
+            Box.TextChanged += (s, e) => Search?.Invoke(Box.Text, false);
+            Box.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Search?.Invoke(Box.Text, e.Shift); }
+                else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; Closed?.Invoke(); }
+            };
+            ApplyTheme();
+        }
+
+        int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+
+        void SetupButton(Button b, string glyph, string tip, Font font, Action click)
+        {
+            b.Text = glyph; b.Font = font; b.FlatStyle = FlatStyle.Flat; b.TabStop = false;
+            b.FlatAppearance.BorderSize = 0;
+            b.Click += (s, e) => click();
+        }
+
+        public void ApplyTheme()
+        {
+            BackColor = Theme.Toolbar;
+            Box.BackColor = Theme.Toolbar; Box.ForeColor = Theme.Text;
+            count.BackColor = Theme.Toolbar;
+            foreach (var b in new[] { prev, next, close })
+            {
+                b.BackColor = Theme.Toolbar; b.ForeColor = Theme.Text;
+                b.FlatAppearance.MouseOverBackColor = Theme.MenuHover;
+                b.FlatAppearance.MouseDownBackColor = Theme.MenuHover;
+            }
+            Invalidate();
+        }
+
+        public void SetCount(int current, int total)
+        {
+            count.Text = Box.Text.Length == 0 ? "" : total == 0 ? "0/0" : current + "/" + total;
+            count.ForeColor = total == 0 && Box.Text.Length > 0 ? Theme.CloseRed : Theme.TextFaint;
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            int b = S(32), y = (Height - b) / 2;
+            close.SetBounds(Width - S(8) - b, y, b, b);
+            next.SetBounds(close.Left - S(2) - b, y, b, b);
+            prev.SetBounds(next.Left - S(2) - b, y, b, b);
+            count.SetBounds(prev.Left - S(64), 0, S(58), Height);
+            int h = Box.PreferredHeight;
+            Box.SetBounds(S(16), (Height - h) / 2, count.Left - S(20), h);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Theme.Toolbar);
+            using (var p = new Pen(Theme.Border)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+            using (var p = new Pen(Theme.Border)) g.DrawLine(p, prev.Left - S(6), S(12), prev.Left - S(6), Height - S(12));
+        }
+    }
+}

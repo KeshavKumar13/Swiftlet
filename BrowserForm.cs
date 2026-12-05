@@ -1,0 +1,2105 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace Swiftlet
+{
+    public class BrowserForm : Form
+    {
+        // ---------------------------------------------------------------- UI parts
+        readonly TabStrip tabStrip = new TabStrip();
+        readonly NavBar navBar = new NavBar();
+        readonly ToolStrip bookmarkBar = new ToolStrip();
+        readonly Panel content = new Panel();
+        readonly FindBar findBar = new FindBar { Visible = false };
+        readonly SavePasswordBar saveBar = new SavePasswordBar { Visible = false };
+        ToolStrip toolbar; // right side of the nav bar: Add to Swiftlet, Update, extension icons, menus
+        ToolStripButton backBtn, fwdBtn, reloadBtn, homeBtn, storeBtn, updateBtn;
+        ToolStripLabel privateLabel;
+        TextBox address;
+        ToolStripDropDownButton extMenuBtn, mainMenuBtn;
+        readonly List<ToolStripItem> extButtons = new List<ToolStripItem>();
+
+        // ---------------------------------------------------------------- state shared by all windows
+        static readonly ExtensionManager extensions = new ExtensionManager();
+        static bool extensionsStarted, updateCheckStarted, faviconFetchStarted;
+        static Updater.Release pendingRelease;
+        static readonly string SessionFile = Path.Combine(AppEnv.DataDir, "session.txt");
+        static readonly Font GlyphFont = Theme.Icons(10.5f);
+
+        // ---------------------------------------------------------------- per-window state
+        readonly bool isPrivate, restoreSession;
+        readonly string startUrl;
+        List<ExtInfo> extInfos = new List<ExtInfo>();
+        bool installing, runtimeErrorShown;
+        string[] storeTarget; // { kind, id } of the store page being viewed
+        readonly Stack<string> closedTabs = new Stack<string>();
+        bool fullscreen;
+        FormWindowState prevState;
+        FormBorderStyle prevBorder;
+        Rectangle prevBounds;
+        int findIndex, findTotal;
+        string findLast = "";
+
+        BrowserTab Current => tabStrip.Selected;
+        public bool IsPrivateWindow => isPrivate;
+
+        /// <summary>A link opened from outside (another launch of Swiftlet): new tab in this window.</summary>
+        public void OpenFromOutside(string url)
+        {
+            AddTab(NormalizeInput(url) ?? AppEnv.NewTabUrl, true);
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+        }
+        static List<BrowserForm> AllWindows => Application.OpenForms.OfType<BrowserForm>().ToList();
+
+        public BrowserForm(string startUrl, bool isPrivate, bool restoreSession)
+        {
+            this.startUrl = startUrl;
+            this.isPrivate = isPrivate;
+            this.restoreSession = restoreSession && !isPrivate;
+            Text = AppEnv.AppName;
+            Font = new Font("Segoe UI", 9f);
+            MinimumSize = new Size(S(500), S(300));
+            ToolStripManager.Renderer = new FlatRenderer(); // menus and context menus get the flat look
+            StartPosition = AllWindows.Count == 0 ? FormStartPosition.CenterScreen : FormStartPosition.WindowsDefaultLocation;
+            Size = new Size(S(1280), S(820));
+            Icon = Theme.AppIcon ?? Icon;
+
+            BuildToolbar();
+            BuildBookmarkBar();
+            content.Dock = DockStyle.Fill;
+            content.Controls.Add(findBar);
+            content.Controls.Add(saveBar);
+            content.Resize += (s, e) => PositionOverlays();
+            saveBar.SaveClicked += () => { var p = pendingSave; HideSaveBar(); if (p != null) Vault.Upsert(p[0], p[1], p[2]); };
+            saveBar.NeverClicked += () => { var p = pendingSave; HideSaveBar(); if (p != null) Vault.AddNever(p[0]); };
+            saveBar.CloseClicked += HideSaveBar;
+            Deactivate += (s, e) => ClosePicker();
+            Move += (s, e) => ClosePicker();
+            findBar.Search += DoFind;
+            findBar.Closed += HideFind;
+
+            tabStrip.Dock = DockStyle.Top;
+            tabStrip.IsPrivate = isPrivate;
+            tabStrip.TabClicked += t => SelectTab(t);
+            tabStrip.TabCloseClicked += t => CloseTab(t);
+            tabStrip.NewTabClicked += () => NewTab();
+            Activated += (s, e) => tabStrip.WindowActive = true;
+            Deactivate += (s, e) => tabStrip.WindowActive = false;
+
+            // Dock order: last added docks first (tab strip, toolbar, bookmarks bar, then the page).
+            Controls.Add(content);
+            Controls.Add(bookmarkBar);
+            Controls.Add(navBar);
+            Controls.Add(tabStrip);
+
+            AppSettings.Changed += OnSettingsChanged;
+            Bookmarks.Changed += OnBookmarksChanged;
+            Favicons.Updated += OnFaviconsUpdated;
+            Vault.Changed += OnVaultChanged;
+            ApplyTheme();
+            ApplySettingsToUi();
+        }
+
+        int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            AppSettings.Changed -= OnSettingsChanged;
+            Bookmarks.Changed -= OnBookmarksChanged;
+            Favicons.Updated -= OnFaviconsUpdated;
+            Vault.Changed -= OnVaultChanged;
+            ClosePicker();
+            base.OnFormClosed(e);
+        }
+
+        // ================================================================== toolbar & menus
+
+        void BuildToolbar()
+        {
+            navBar.Dock = DockStyle.Top;
+            toolbar = navBar.RightStrip;
+            toolbar.ImageScalingSize = new Size(S(18), S(18));
+            navBar.LeftStrip.ImageScalingSize = new Size(S(18), S(18));
+
+            backBtn = Glyph("", "Back (Alt+Left)", (s, e) => Current?.Core?.GoBack());
+            fwdBtn = Glyph("", "Forward (Alt+Right)", (s, e) => Current?.Core?.GoForward());
+            reloadBtn = Glyph("", "Reload (F5)", (s, e) => ReloadOrStop());
+            homeBtn = Glyph("", "Home (Alt+Home)", (s, e) => Navigate(AppSettings.Current.HomeUrl));
+
+            address = navBar.Address.Box;
+            address.KeyDown += Address_KeyDown;
+            address.Enter += (s, e) => BeginInvoke((Action)(() =>
+            {
+                string url = Current?.Url;
+                address.Text = string.IsNullOrEmpty(url) || AppEnv.IsNewTab(url) || url == "about:blank" ? "" : url;
+                address.SelectAll();
+            }));
+            address.LostFocus += (s, e) => UpdateChrome();
+            navBar.Address.StarClicked += (s, e) => ToggleBookmark();
+            navBar.Address.Logo = Theme.Logo(S(18));
+
+            storeBtn = AccentButton("Add to Swiftlet", S(124), "Install this extension in Swiftlet");
+            storeBtn.Click += StoreBtn_Click;
+            updateBtn = AccentButton("Update", S(84), "A new version of Swiftlet is ready");
+            updateBtn.Click += (s, e) => PromptInstall();
+
+            privateLabel = new ToolStripLabel("  Private")
+            {
+                Visible = isPrivate, Font = new Font("Segoe UI Semibold", 9f), Margin = new Padding(0, 0, S(8), 0),
+                ToolTipText = "Pages you open in this window aren't saved to history. Cookies are deleted when you close it."
+            };
+
+            extMenuBtn = new ToolStripDropDownButton("")
+            {
+                Font = GlyphFont, ShowDropDownArrow = false, ToolTipText = "Extensions", AutoToolTip = false,
+                AutoSize = false, Size = new Size(S(34), S(34)), Margin = new Padding(S(1), 0, S(1), 0),
+                Visible = !isPrivate
+            };
+            Theme.RoundCorners(extMenuBtn.DropDown);
+            extMenuBtn.DropDownOpening += (s, e) => BuildExtensionsMenu();
+            BuildExtensionsMenu();
+
+            mainMenuBtn = new ToolStripDropDownButton("")
+            {
+                Font = GlyphFont, ShowDropDownArrow = false, ToolTipText = "Customize and control Swiftlet", AutoToolTip = false,
+                AutoSize = false, Size = new Size(S(34), S(34)), Margin = new Padding(S(1), 0, S(1), 0)
+            };
+            Theme.RoundCorners(mainMenuBtn.DropDown);
+            BuildMainMenu();
+
+            navBar.LeftStrip.Items.AddRange(new ToolStripItem[] { backBtn, fwdBtn, reloadBtn, homeBtn });
+            toolbar.Items.AddRange(new ToolStripItem[] { privateLabel, storeBtn, updateBtn, extMenuBtn, mainMenuBtn });
+        }
+
+        ToolStripButton AccentButton(string text, int width, string tip)
+        {
+            return new ToolStripButton(text)
+            {
+                Visible = false, Tag = "accent", Font = new Font("Segoe UI Semibold", 9f),
+                AutoSize = false, Size = new Size(width, S(32)), Margin = new Padding(0, 0, S(6), 0),
+                ToolTipText = tip, AutoToolTip = false
+            };
+        }
+
+        ToolStripButton Glyph(string glyph, string tip, EventHandler onClick)
+        {
+            var b = new ToolStripButton(glyph)
+            {
+                Font = GlyphFont, ToolTipText = tip, AutoToolTip = false,
+                DisplayStyle = ToolStripItemDisplayStyle.Text,
+                AutoSize = false, Size = new Size(S(34), S(34)), Margin = new Padding(S(1), 0, S(1), 0)
+            };
+            b.Click += onClick;
+            return b;
+        }
+
+        ToolStripMenuItem Item(string text, string keys, EventHandler onClick)
+        {
+            var i = new ToolStripMenuItem(text) { Padding = new Padding(S(4), S(4), S(4), S(4)) };
+            if (keys != null) i.ShortcutKeyDisplayString = keys;
+            if (onClick != null) i.Click += onClick;
+            return i;
+        }
+
+        void BuildMainMenu()
+        {
+            var m = mainMenuBtn.DropDownItems;
+            m.Add(Item("New tab", "Ctrl+T", (s, e) => NewTab()));
+            m.Add(Item("New window", "Ctrl+N", (s, e) => OpenWindow(null, false)));
+            m.Add(Item("New private window", "Ctrl+Shift+N", (s, e) => OpenWindow(null, true)));
+            m.Add(new ToolStripSeparator());
+
+            var bm = Item("Bookmarks", null, null);
+            bm.DropDownItems.Add(new ToolStripMenuItem("…")); // filled when opened
+            bm.DropDownOpening += (s, e) => BuildBookmarksMenu(bm.DropDownItems);
+            m.Add(bm);
+            m.Add(Item("History", "Ctrl+H", (s, e) => OpenSingleton(AppEnv.HistoryUrl)));
+            m.Add(Item("Passwords", null, (s, e) => OpenSingleton(AppEnv.PasswordsUrl)));
+            m.Add(Item("Downloads", "Ctrl+J", (s, e) => Current?.Core?.OpenDefaultDownloadDialog()));
+            m.Add(Item("Reopen closed tab", "Ctrl+Shift+T", (s, e) => ReopenClosedTab()));
+            m.Add(new ToolStripSeparator());
+            m.Add(Item("Find on page…", "Ctrl+F", (s, e) => ShowFind()));
+            m.Add(Item("Print…", "Ctrl+P", (s, e) => Current?.Core?.ShowPrintUI(CoreWebView2PrintDialogKind.Browser)));
+            m.Add(Item("Full screen", "F11", (s, e) => SetFullscreen(!fullscreen)));
+            m.Add(new ToolStripSeparator());
+            if (!isPrivate) m.Add(Item("Extensions", null, (s, e) => BeginInvoke((Action)(() => extMenuBtn.ShowDropDown()))));
+            m.Add(Item("Task manager", "Shift+Esc", (s, e) => Current?.Core?.OpenTaskManagerWindow()));
+            m.Add(Item("Developer tools", "F12", (s, e) => Current?.Core?.OpenDevToolsWindow()));
+            m.Add(Item("Clear browsing data…", null, async (s, e) => await ClearDataAsync("browsing")));
+            m.Add(new ToolStripSeparator());
+            m.Add(Item("Settings", null, (s, e) => OpenSingleton(AppEnv.SettingsUrl)));
+            m.Add(Item("Check for updates", null, async (s, e) => await CheckForUpdatesAsync(false)));
+            m.Add(Item("About Swiftlet", null, (s, e) => OpenSingleton(AppEnv.SettingsUrl + "#about")));
+        }
+
+        void BuildBookmarksMenu(ToolStripItemCollection items)
+        {
+            items.Clear();
+            items.Add(Item("Bookmark this tab…", "Ctrl+D", (s, e) => ToggleBookmark()));
+            var bar = Item("Show bookmarks bar", "Ctrl+Shift+B", (s, e) => ToggleBookmarkBar());
+            bar.Checked = AppSettings.Current.ShowBookmarksBar;
+            items.Add(bar);
+            items.Add(Item("All bookmarks", null, (s, e) => BeginInvoke((Action)(() =>
+                ShowFolderPopup(Bookmarks.Root, toolbar.RectangleToScreen(mainMenuBtn.Bounds))))));
+            items.Add(Item("Bookmark manager", "Ctrl+Shift+O", (s, e) => OpenSingleton(AppEnv.BookmarksUrl)));
+            items.Add(new ToolStripSeparator());
+            items.Add(Item("Import bookmarks…", null, (s, e) => OpenSingleton(AppEnv.BookmarksUrl + "#import")));
+            items.Add(Item("Export bookmarks…", null, (s, e) => ExportHtmlFile(null)));
+        }
+
+        // ================================================================== bookmarks bar
+
+        const string DragFormat = BookmarkPopup.DragFormat;
+        ToolStripButton allBookmarksBtn;
+        ToolStripItem barDragItem, dropIntoItem;
+        Point barDragStart;
+        bool barJustDragged;
+        int dropMarkX = -1;
+        Bookmark dropInto, dropBefore;
+        BookmarkPopup folderPopup;
+        Bookmark popupClosedFolder;
+        DateTime popupClosedAt;
+
+        void BuildBookmarkBar()
+        {
+            bookmarkBar.Dock = DockStyle.Top;
+            bookmarkBar.GripStyle = ToolStripGripStyle.Hidden;
+            bookmarkBar.Renderer = new FlatRenderer();
+            bookmarkBar.Padding = new Padding(S(8), S(2), S(8), S(4));
+            bookmarkBar.ImageScalingSize = new Size(S(16), S(16));
+            bookmarkBar.CanOverflow = false; // items that don't fit are reached through "All bookmarks"
+            bookmarkBar.ShowItemToolTips = false;
+            bookmarkBar.Font = new Font("Segoe UI", 9f);
+            bookmarkBar.AllowDrop = true;
+
+            bookmarkBar.MouseDown += (s, e) =>
+            {
+                barJustDragged = false;
+                barDragItem = e.Button == MouseButtons.Left ? bookmarkBar.GetItemAt(e.Location) : null;
+                if (!(barDragItem?.Tag is Bookmark)) barDragItem = null;
+                barDragStart = e.Location;
+            };
+            bookmarkBar.MouseMove += (s, e) =>
+            {
+                if (barDragItem == null || e.Button != MouseButtons.Left) return;
+                var ds = SystemInformation.DragSize;
+                if (Math.Abs(e.X - barDragStart.X) < ds.Width && Math.Abs(e.Y - barDragStart.Y) < ds.Height) return;
+                var node = (Bookmark)barDragItem.Tag;
+                barDragItem = null;
+                barJustDragged = true;
+                var data = new DataObject();
+                data.SetData(DragFormat, node.Id);
+                if (!node.IsFolder) data.SetText(node.Url);
+                bookmarkBar.DoDragDrop(data, DragDropEffects.Move | DragDropEffects.Copy | DragDropEffects.Link);
+                ClearDropMark();
+            };
+            bookmarkBar.MouseUp += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Right || bookmarkBar.GetItemAt(e.Location) != null) return;
+                var cms = new ContextMenuStrip();
+                Theme.RoundCorners(cms);
+                cms.Items.Add(Item("Add folder…", null, (o, a) =>
+                {
+                    string name = InputBox.Show(this, "New folder", "Folder name:", "Create");
+                    if (!string.IsNullOrWhiteSpace(name)) Bookmarks.CreateFolder(Bookmarks.Root, name);
+                }));
+                cms.Items.Add(Item("Bookmark manager", "Ctrl+Shift+O", (o, a) => OpenSingleton(AppEnv.BookmarksUrl)));
+                var bar = Item("Show bookmarks bar", "Ctrl+Shift+B", (o, a) => ToggleBookmarkBar());
+                bar.Checked = true;
+                cms.Items.Add(bar);
+                cms.Closed += (o, a) => BeginInvoke((Action)cms.Dispose);
+                cms.Show(bookmarkBar, e.Location);
+            };
+
+            DragEventHandler over = (s, e) =>
+            {
+                var ids = DraggedIds(e.Data);
+                string url = ids == null ? DroppedUrl(e.Data) : null;
+                if (ids == null && url == null) { e.Effect = DragDropEffects.None; ClearDropMark(); return; }
+                ComputeDrop(bookmarkBar.PointToClient(new Point(e.X, e.Y)), ids);
+                e.Effect = ids != null ? (e.AllowedEffect.HasFlag(DragDropEffects.Move) ? DragDropEffects.Move : DragDropEffects.Copy) : DragDropEffects.Copy;
+                bookmarkBar.Invalidate();
+            };
+            bookmarkBar.DragEnter += over;
+            bookmarkBar.DragOver += over;
+            bookmarkBar.DragLeave += (s, e) => ClearDropMark();
+            bookmarkBar.DragDrop += (s, e) =>
+            {
+                var ids = DraggedIds(e.Data);
+                string url = ids == null ? DroppedUrl(e.Data) : null;
+                var into = dropInto;
+                var before = dropBefore;
+                ClearDropMark();
+                if (ids != null)
+                {
+                    if (into != null) Bookmarks.Move(ids, into.Id);
+                    else Bookmarks.Move(ids, Bookmarks.Root.Id, before?.Id);
+                }
+                else if (url != null)
+                {
+                    // a link dragged in from a web page becomes a bookmark right where it was dropped
+                    var added = Bookmarks.Add(url, url, null, into ?? Bookmarks.Root);
+                    if (into == null) Bookmarks.Move(new[] { added.Id }, Bookmarks.Root.Id, before?.Id);
+                }
+            };
+
+            bookmarkBar.Paint += (s, e) =>
+            {
+                var g = e.Graphics;
+                using (var p = new Pen(Theme.Border))
+                    g.DrawLine(p, 0, bookmarkBar.Height - 1, bookmarkBar.Width, bookmarkBar.Height - 1);
+                if (dropIntoItem != null)
+                {
+                    var r = dropIntoItem.Bounds;
+                    using (var p = new Pen(Theme.Accent, Math.Max(2f, S(2))))
+                    using (var path = Theme.Round(new RectangleF(r.Left + 1, r.Top + 1, r.Width - 2, r.Height - 2), (r.Height - 2) / 2f))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.DrawPath(p, path);
+                    }
+                }
+                else if (dropMarkX >= 0)
+                    using (var b = new SolidBrush(Theme.Accent))
+                        g.FillRectangle(b, dropMarkX - S(1), S(5), Math.Max(2, S(2)), bookmarkBar.Height - S(10));
+            };
+            FillBookmarkBar();
+        }
+
+        const string PageDragMarker = "swiftlet-bookmarks:";
+
+        /// <summary>Bookmark/folder ids being dragged: from the bar or a folder popup (native), or from the Bookmark manager page.</summary>
+        static List<string> DraggedIds(IDataObject data)
+        {
+            try
+            {
+                if (data.GetDataPresent(DragFormat) && data.GetData(DragFormat) is string id) return new List<string> { id };
+                string t = (data.GetData(DataFormats.UnicodeText) as string ?? "").Trim();
+                if (!t.StartsWith(PageDragMarker)) return null;
+                var ids = t.Substring(PageDragMarker.Length).Split(',').Select(x => x.Trim()).Where(x => Bookmarks.ById(x) != null).ToList();
+                return ids.Count > 0 ? ids : null;
+            }
+            catch { return null; }
+        }
+
+        static string DroppedUrl(IDataObject data)
+        {
+            try
+            {
+                string t = (data.GetData(DataFormats.UnicodeText) as string ?? data.GetData(DataFormats.Text) as string ?? "").Trim();
+                t = t.Split('\n')[0].Trim();
+                return Uri.TryCreate(t, UriKind.Absolute, out Uri u) && (u.Scheme == "http" || u.Scheme == "https") ? t : null;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>Where would a drop at this point go: into a folder, or before an item (null = at the end).</summary>
+        void ComputeDrop(Point p, List<string> draggingIds)
+        {
+            draggingIds = draggingIds ?? new List<string>();
+            dropInto = null; dropBefore = null; dropIntoItem = null; dropMarkX = -1;
+            var shown = bookmarkBar.Items.Cast<ToolStripItem>()
+                .Where(i => i.Tag is Bookmark && i.Visible && i.Placement == ToolStripItemPlacement.Main).ToList();
+            var all = Bookmarks.Root.Children;
+            foreach (var it in shown)
+            {
+                var r = it.Bounds;
+                var node = (Bookmark)it.Tag;
+                if (p.X > r.Right) continue;
+                bool middle = p.X > r.Left + r.Width / 4 && p.X < r.Right - r.Width / 4;
+                if (node.IsFolder && !draggingIds.Contains(node.Id) && middle && p.X >= r.Left)
+                {
+                    dropInto = node; dropIntoItem = it;
+                    return;
+                }
+                if (p.X < r.Left + r.Width / 2)
+                {
+                    dropBefore = node; dropMarkX = r.Left - S(1);
+                }
+                else
+                {
+                    int i = all.IndexOf(node);
+                    dropBefore = i >= 0 && i + 1 < all.Count ? all[i + 1] : null;
+                    dropMarkX = r.Right + S(1);
+                }
+                return;
+            }
+            dropMarkX = shown.Count > 0 ? shown[shown.Count - 1].Bounds.Right + S(1) : S(12);
+            var lastShown = shown.Count > 0 ? (Bookmark)shown[shown.Count - 1].Tag : null;
+            int li = lastShown == null ? -1 : all.IndexOf(lastShown);
+            dropBefore = li >= 0 && li + 1 < all.Count ? all[li + 1] : null;
+        }
+
+        void ClearDropMark()
+        {
+            if (dropMarkX < 0 && dropIntoItem == null && dropInto == null) return;
+            dropMarkX = -1; dropIntoItem = null; dropInto = null; dropBefore = null;
+            bookmarkBar.Invalidate();
+        }
+
+        void FillBookmarkBar()
+        {
+            if (folderPopup != null && !folderPopup.IsDisposed) folderPopup.CloseAll();
+            bookmarkBar.SuspendLayout();
+            foreach (ToolStripItem old in bookmarkBar.Items.Cast<ToolStripItem>().ToList()) { old.Image?.Dispose(); old.Dispose(); }
+            bookmarkBar.Items.Clear();
+            var root = Bookmarks.Root;
+            if (root.Children.Count == 0)
+            {
+                bookmarkBar.Items.Add(new ToolStripLabel("For quick access, bookmark pages with the star in the address bar (Ctrl+D), drag links here, or import them in Settings.")
+                {
+                    Enabled = false, Margin = new Padding(S(6), S(4), 0, S(4))
+                });
+            }
+            foreach (var n in root.Children) bookmarkBar.Items.Add(MakeBarItem(n));
+
+            allBookmarksBtn = new ToolStripButton("All bookmarks")
+            {
+                Alignment = ToolStripItemAlignment.Right,
+                Image = Theme.FolderIcon(S(16)),
+                ImageScaling = ToolStripItemImageScaling.SizeToFit,
+                DisplayStyle = ToolStripItemDisplayStyle.ImageAndText,
+                TextImageRelation = TextImageRelation.ImageBeforeText,
+                AutoToolTip = false,
+                Padding = new Padding(S(6), S(3), S(6), S(3)),
+                Margin = new Padding(S(4), S(1), 0, S(1)),
+                Visible = root.Children.Count > 0
+            };
+            allBookmarksBtn.MouseUp += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Left) ShowFolderPopup(Bookmarks.Root, bookmarkBar.RectangleToScreen(allBookmarksBtn.Bounds));
+                else if (e.Button == MouseButtons.Right) ShowNodeMenu(Bookmarks.Root, Cursor.Position);
+            };
+            bookmarkBar.Items.Add(allBookmarksBtn);
+            bookmarkBar.ResumeLayout();
+        }
+
+        ToolStripButton MakeBarItem(Bookmark n)
+        {
+            var item = new ToolStripButton(Truncate(n.Title ?? n.Url, 24))
+            {
+                Tag = n,
+                Image = n.IsFolder ? Theme.FolderIcon(S(16)) : (n.LoadIcon() ?? Theme.GlobeIcon(S(16))),
+                ImageScaling = ToolStripItemImageScaling.SizeToFit,
+                DisplayStyle = ToolStripItemDisplayStyle.ImageAndText,
+                TextImageRelation = TextImageRelation.ImageBeforeText,
+                AutoToolTip = false,
+                ToolTipText = n.IsFolder ? null : (n.Title + "\n" + n.Url),
+                Padding = new Padding(S(6), S(3), S(6), S(3)),
+                Margin = new Padding(0, S(1), S(2), S(1))
+            };
+            item.MouseUp += (s, e) =>
+            {
+                if (barJustDragged) { barJustDragged = false; return; }
+                if (e.Button == MouseButtons.Left)
+                {
+                    if (n.IsFolder) ShowFolderPopup(n, bookmarkBar.RectangleToScreen(item.Bounds));
+                    else OpenBookmark(n, ModifierKeys.HasFlag(Keys.Control));
+                }
+                else if (e.Button == MouseButtons.Middle)
+                {
+                    if (n.IsFolder) OpenAll(n, false); else AddTab(n.Url, false, tabStrip.Tabs.IndexOf(Current) + 1);
+                }
+                else if (e.Button == MouseButtons.Right)
+                    ShowNodeMenu(n, bookmarkBar.PointToScreen(new Point(item.Bounds.Left, item.Bounds.Bottom)));
+            };
+            return item;
+        }
+
+        void ShowFolderPopup(Bookmark folder, Rectangle anchor)
+        {
+            if (folderPopup != null && !folderPopup.IsDisposed) folderPopup.CloseAll();
+            // clicking the same folder again closes it (its popup just closed because the click took focus)
+            if (popupClosedFolder == folder && (DateTime.Now - popupClosedAt).TotalMilliseconds < 300) { popupClosedFolder = null; return; }
+            var p = new BookmarkPopup(folder);
+            p.OpenLink += (b, tab) => OpenBookmark(b, tab);
+            p.ContextRequested += (b, pt) => ShowNodeMenu(b, pt, p);
+            p.FormClosed += (s, e) =>
+            {
+                if (folderPopup == p) folderPopup = null;
+                popupClosedFolder = folder;
+                popupClosedAt = DateTime.Now;
+            };
+            folderPopup = p;
+            p.ShowAt(this, anchor, false);
+        }
+
+        void OpenAll(Bookmark folder, bool privateWindow)
+        {
+            var links = Bookmarks.Links(folder).Take(30).ToList();
+            if (links.Count == 0) return;
+            if (privateWindow)
+            {
+                var w = new BrowserForm(links[0].Url, true, false);
+                SwiftletContext.Show(w);
+                return;
+            }
+            foreach (var b in links) AddTab(b.Url, false);
+        }
+
+        /// <summary>Right-click menu for a bookmark or folder (bar, folder popup).</summary>
+        void ShowNodeMenu(Bookmark n, Point screen, BookmarkPopup popup = null)
+        {
+            var cms = new ContextMenuStrip();
+            Theme.RoundCorners(cms);
+            Action done = () => popup?.CloseAll();
+            if (n.IsFolder)
+            {
+                int count = Bookmarks.Links(n).Count();
+                cms.Items.Add(Item("Open all (" + Math.Min(count, 30) + ")", null, (s, e) => { done(); OpenAll(n, false); }));
+                cms.Items.Add(new ToolStripSeparator());
+                cms.Items.Add(Item("New folder inside…", null, (s, e) =>
+                {
+                    done();
+                    string name = InputBox.Show(this, "New folder", "Folder name:", "Create");
+                    if (!string.IsNullOrWhiteSpace(name)) Bookmarks.CreateFolder(n, name);
+                }));
+                if (n != Bookmarks.Root)
+                {
+                    cms.Items.Add(Item("Rename…", null, (s, e) =>
+                    {
+                        done();
+                        string name = InputBox.Show(this, "Rename folder", "Folder name:", "Rename", n.Title);
+                        if (!string.IsNullOrWhiteSpace(name)) Bookmarks.Update(n.Id, name, null);
+                    }));
+                    cms.Items.Add(Item("Delete folder…", null, (s, e) =>
+                    {
+                        done();
+                        if (MessageBox.Show(this, "Delete the folder \"" + n.Title + "\"" + (count > 0 ? " and the " + count + " bookmarks inside it" : "") + "?",
+                                AppEnv.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                            Bookmarks.Delete(new[] { n.Id });
+                    }));
+                }
+            }
+            else
+            {
+                cms.Items.Add(Item("Open", null, (s, e) => { done(); OpenBookmark(n, false); }));
+                cms.Items.Add(Item("Open in new tab", null, (s, e) => { done(); AddTab(n.Url, true, tabStrip.Tabs.IndexOf(Current) + 1); }));
+                cms.Items.Add(Item("Open in private window", null, (s, e) => { done(); OpenWindow(n.Url, true); }));
+                cms.Items.Add(new ToolStripSeparator());
+                cms.Items.Add(Item("Edit…", null, (s, e) => { done(); BookmarkDialog.Show(this, n, false); }));
+                cms.Items.Add(Item("Delete", null, (s, e) => { done(); Bookmarks.Remove(n); }));
+            }
+            cms.Items.Add(new ToolStripSeparator());
+            cms.Items.Add(Item("Bookmark manager", "Ctrl+Shift+O", (s, e) => { done(); OpenSingleton(AppEnv.BookmarksUrl); }));
+            cms.Closed += (s, e) => BeginInvoke((Action)cms.Dispose);
+            cms.Show(screen);
+        }
+
+        void ImportHtmlFile(CoreWebView2 page)
+        {
+            using (var dlg = new OpenFileDialog { Filter = "Bookmarks file (*.html;*.htm)|*.html;*.htm", Title = "Import bookmarks" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                string msg;
+                try { msg = "Imported " + Importer.ImportHtml(dlg.FileName) + " new bookmarks from " + Path.GetFileName(dlg.FileName) + "."; }
+                catch (Exception ex) { msg = "Couldn't import that file: " + ex.Message; }
+                if (page != null) Post(page, new { type = "import.done", status = msg });
+                else MessageBox.Show(this, msg, AppEnv.AppName);
+            }
+        }
+
+        void ExportHtmlFile(CoreWebView2 page)
+        {
+            using (var dlg = new SaveFileDialog { Filter = "Bookmarks file (*.html)|*.html", FileName = "swiftlet_bookmarks.html", Title = "Export bookmarks" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                string msg;
+                try { Importer.ExportHtml(dlg.FileName); msg = "Exported " + Bookmarks.Count + " bookmarks to " + Path.GetFileName(dlg.FileName) + "."; }
+                catch (Exception ex) { msg = "Couldn't export: " + ex.Message; }
+                if (page != null) Post(page, new { type = "import.done", status = msg });
+                else MessageBox.Show(this, msg, AppEnv.AppName);
+            }
+        }
+
+        void OpenBookmark(Bookmark b, bool newTab)
+        {
+            if (b == null || b.IsFolder) return;
+            if (newTab) AddTab(b.Url, true, tabStrip.Tabs.IndexOf(Current) + 1);
+            else Navigate(b.Url);
+        }
+
+        static bool Bookmarkable(string url) =>
+            !string.IsNullOrEmpty(url) && !AppEnv.IsHome(url) &&
+            (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+             url.StartsWith("file:", StringComparison.OrdinalIgnoreCase));
+
+        void ToggleBookmark()
+        {
+            var t = Current;
+            string url = t?.Url;
+            if (!Bookmarkable(url)) return;
+            var b = Bookmarks.Find(url);
+            bool added = b == null;
+            if (added) b = Bookmarks.Add(t.Title, url, t.Favicon);
+            BookmarkDialog.Show(this, b, added);
+            UpdateChrome();
+        }
+
+        void ToggleBookmarkBar()
+        {
+            AppSettings.Current.ShowBookmarksBar = !AppSettings.Current.ShowBookmarksBar;
+            AppSettings.Save();
+        }
+
+        void OnBookmarksChanged()
+        {
+            if (IsDisposed) return;
+            FillBookmarkBar();
+            UpdateChrome();
+            RefreshPages(AppEnv.BookmarksUrl, PostBookmarks);
+            if (!isPrivate && AllWindows.FirstOrDefault(w => !w.isPrivate) == this)
+                _ = Favicons.FetchMissingAsync(Bookmarks.Links().Select(b => b.Url).ToList());
+        }
+
+        static string Truncate(string s, int max) =>
+            string.IsNullOrEmpty(s) ? "" : s.Length <= max ? s : s.Substring(0, max - 1).TrimEnd() + "…";
+
+        // ================================================================== windows
+
+        void OpenWindow(string url, bool privateWindow) =>
+            SwiftletContext.Show(new BrowserForm(url, privateWindow, restoreSession: false));
+
+        /// <summary>Switch to an already-open History/Settings tab, or open one.</summary>
+        void OpenSingleton(string url)
+        {
+            string basePart = url.Split('#')[0];
+            var existing = tabStrip.Tabs.FirstOrDefault(t => (t.Url ?? "").StartsWith(basePart, StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
+            {
+                SelectTab(existing);
+                if (url != basePart && existing.Core != null) existing.Core.Navigate(url);
+            }
+            else AddTab(url, true, tabStrip.Tabs.IndexOf(Current) + 1);
+        }
+
+        // ================================================================== tabs
+
+        void NewTab(string url = null) => AddTab(url ?? AppEnv.NewTabUrl, true);
+
+        BrowserTab AddTab(string url, bool select, int index = -1, bool lazy = false)
+        {
+            var tab = new BrowserTab { PendingUrl = url };
+            if (lazy) tab.Title = TitleFromUrl(url);
+            tabStrip.Insert(index, tab);
+            if (!lazy) StartTab(tab);
+            if (select) SelectTab(tab);
+            return tab;
+        }
+
+        void StartTab(BrowserTab tab)
+        {
+            if (tab.View != null) return;
+            tab.View = new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = Theme.Toolbar };
+            content.Controls.Add(tab.View);
+            var unused = tab.View.Handle; // make sure background tabs can start too
+            tab.InitTask = InitTabAsync(tab);
+        }
+
+        async Task InitTabAsync(BrowserTab tab)
+        {
+            try
+            {
+                var env = await AppEnv.GetEnvironmentAsync();
+                if (tab.Closed) return;
+                if (isPrivate)
+                {
+                    var opts = env.CreateCoreWebView2ControllerOptions();
+                    opts.IsInPrivateModeEnabled = true;
+                    opts.ProfileName = "Private";
+                    await tab.View.EnsureCoreWebView2Async(env, opts);
+                }
+                else await tab.View.EnsureCoreWebView2Async(env);
+                if (tab.Closed) return;
+            }
+            catch (WebView2RuntimeNotFoundException) { ShowRuntimeMissing(); return; }
+            catch (Exception ex)
+            {
+                if (!tab.Closed && !IsDisposed)
+                    MessageBox.Show(this, "The page engine failed to start.\n\n" + ex.Message, AppEnv.AppName,
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            tab.Ready = true;
+            HookTab(tab);
+
+            if (!isPrivate && !extensionsStarted)
+            {
+                extensionsStarted = true;
+                try { await extensions.InitAsync(tab.View.CoreWebView2, LiveProfile); } catch { }
+                await RefreshAllExtensionsAsync();
+            }
+
+            if (tab.Closed) return;
+            if (!string.IsNullOrEmpty(tab.PendingUrl)) NavigateTab(tab, tab.PendingUrl);
+            if (tab == Current) UpdateChrome();
+        }
+
+        /// <summary>Profile from any open normal (non-private) tab. All normal tabs share one profile.</summary>
+        static CoreWebView2Profile LiveProfile()
+        {
+            foreach (var w in AllWindows.Where(x => !x.isPrivate && !x.IsDisposed))
+            {
+                var t = w.Current?.Core != null ? w.Current : w.tabStrip.Tabs.FirstOrDefault(x => x.Core != null);
+                if (t?.Core != null) return t.Core.Profile;
+            }
+            return null;
+        }
+
+        void HookTab(BrowserTab tab)
+        {
+            var core = tab.View.CoreWebView2;
+            // Serve the built-in pages (New Tab, History, Settings) from https://swiftlet.home/
+            try { core.SetVirtualHostNameToFolderMapping(AppEnv.HomeHost, AppEnv.PagesDir, CoreWebView2HostResourceAccessKind.Allow); } catch { }
+            ApplyCoreSettings(core);
+
+            core.DocumentTitleChanged += (s, e) =>
+            {
+                tab.Title = string.IsNullOrWhiteSpace(core.DocumentTitle) ? TitleFromUrl(core.Source) : core.DocumentTitle;
+                if (!isPrivate) History.UpdateTitle(core.Source, core.DocumentTitle);
+                tabStrip.Invalidate();
+                if (tab == Current) UpdateChrome();
+            };
+            core.SourceChanged += (s, e) => { if (tab == Current) UpdateChrome(); };
+            core.HistoryChanged += (s, e) =>
+            {
+                if (tab.LoginPass != null) OfferSave(tab); // single-page apps change history instead of navigating
+                if (tab == Current) UpdateChrome();
+            };
+            // login helper (offers saved passwords, notices new ones); runs in every web page
+            _ = core.AddScriptToExecuteOnDocumentCreatedAsync(Vault.PageScript);
+            core.NavigationStarting += (s, e) =>
+            {
+                if (tab == Current) ClosePicker();
+                tab.Loading = true;
+                tabStrip.LoadingChanged();
+                if (tab == Current) UpdateChrome();
+            };
+            core.NavigationCompleted += (s, e) =>
+            {
+                tab.Loading = false;
+                tabStrip.LoadingChanged();
+                if (!isPrivate && e.IsSuccess) History.Add(core.Source, core.DocumentTitle);
+                if (e.IsSuccess && tab.LoginPass != null) OfferSave(tab);
+                if (tab == Current) UpdateChrome();
+            };
+            core.FaviconChanged += async (s, e) =>
+            {
+                try
+                {
+                    using (var stream = await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png))
+                    {
+                        if (tab.Closed) return;
+                        Image img = null;
+                        if (stream != null)
+                        {
+                            var ms = new MemoryStream();
+                            await stream.CopyToAsync(ms);
+                            if (ms.Length > 0)
+                            {
+                                ms.Position = 0;
+                                using (var src = Image.FromStream(ms)) img = new Bitmap(src, S(16), S(16));
+                            }
+                        }
+                        if (tab.Closed) { img?.Dispose(); return; }
+                        // remember the site's icon (for bookmarks) the first time we see it
+                        if (img != null && !isPrivate && Favicons.PageUrl(core.Source) == null) Favicons.Save(core.Source, img);
+                        var old = tab.Favicon;
+                        tab.Favicon = img;
+                        old?.Dispose();
+                        tabStrip.Invalidate();
+                    }
+                }
+                catch { }
+            };
+            core.NewWindowRequested += (s, e) => OnNewWindowRequested(tab, e);
+            core.WindowCloseRequested += (s, e) => CloseTab(tab);
+            core.ContainsFullScreenElementChanged += (s, e) =>
+            {
+                if (tab == Current) SetFullscreen(core.ContainsFullScreenElement);
+            };
+            core.WebMessageReceived += (s, e) => OnPageMessage(tab, e);
+            tab.View.KeyDown += (s, e) => { if (HandleShortcut(e.KeyData)) e.Handled = true; };
+        }
+
+        /// <summary>Per-tab engine settings that follow Swiftlet's settings.</summary>
+        void ApplyCoreSettings(CoreWebView2 core)
+        {
+            var st = AppSettings.Current;
+            try
+            {
+                core.Settings.IsPasswordAutosaveEnabled = false; // Swiftlet's own encrypted vault handles passwords
+                core.Settings.IsGeneralAutofillEnabled = !isPrivate && st.Autofill;
+            }
+            catch { }
+            try
+            {
+                core.Profile.PreferredColorScheme = !st.MatchSiteTheme ? CoreWebView2PreferredColorScheme.Auto
+                    : Theme.IsDark ? CoreWebView2PreferredColorScheme.Dark : CoreWebView2PreferredColorScheme.Light;
+            }
+            catch { }
+        }
+
+        async void OnNewWindowRequested(BrowserTab opener, CoreWebView2NewWindowRequestedEventArgs e)
+        {
+            var deferral = e.GetDeferral();
+            try
+            {
+                int index = tabStrip.Tabs.IndexOf(opener) + 1;
+                var tab = AddTab(null, true, index);
+                await tab.InitTask;
+                if (tab.Ready && !tab.Closed) e.NewWindow = tab.View.CoreWebView2;
+                e.Handled = true;
+            }
+            catch { e.Handled = true; }
+            finally { deferral.Complete(); }
+        }
+
+        void SelectTab(BrowserTab tab)
+        {
+            if (tab == null || tab.Closed) return;
+            var prev = Current;
+            if (tab.View == null) StartTab(tab);
+            tabStrip.Selected = tab;
+            tab.View.Visible = true;
+            tab.View.BringToFront();
+            if (prev != null && prev != tab && prev.View != null && !prev.Closed) prev.View.Visible = false;
+            if (prev != tab && findBar.Visible) HideFind();
+            if (prev != tab) { ClosePicker(); if (saveBar.Visible) HideSaveBar(); }
+            if (fullscreen && (tab.Core == null || !tab.Core.ContainsFullScreenElement)) SetFullscreen(false);
+            tabStrip.Invalidate();
+            UpdateChrome();
+            if (tab.Ready && !string.IsNullOrEmpty(tab.Url) && !AppEnv.IsNewTab(tab.Url)) tab.View.Focus();
+            else FocusAddress(); // new tab: start typing straight away, like Chrome
+        }
+
+        void CloseTab(BrowserTab tab)
+        {
+            if (tab == null || tab.Closed) return;
+            int idx = tabStrip.Tabs.IndexOf(tab);
+            if (idx < 0) return;
+            string url = tab.Url;
+            if (!string.IsNullOrEmpty(url)) closedTabs.Push(url);
+            tab.Closed = true;
+            tabStrip.Remove(tab);
+
+            if (tabStrip.Tabs.Count == 0)
+            {
+                DisposeTab(tab);
+                Close();
+                return;
+            }
+            if (tab == Current) SelectTab(tabStrip.Tabs[Math.Min(idx, tabStrip.Tabs.Count - 1)]);
+            DisposeTab(tab);
+        }
+
+        void DisposeTab(BrowserTab tab)
+        {
+            tab.Ready = false;
+            if (tab.View != null)
+            {
+                content.Controls.Remove(tab.View);
+                tab.View.Dispose();
+            }
+            tab.Favicon?.Dispose();
+            tab.Favicon = null;
+        }
+
+        void ReopenClosedTab()
+        {
+            if (closedTabs.Count > 0) AddTab(closedTabs.Pop(), true);
+        }
+
+        void CycleTab(int delta)
+        {
+            int n = tabStrip.Tabs.Count;
+            if (n < 2) return;
+            int i = (tabStrip.Tabs.IndexOf(Current) + delta + n) % n;
+            SelectTab(tabStrip.Tabs[i]);
+        }
+
+        // ================================================================== navigation
+
+        void Navigate(string url)
+        {
+            var t = Current;
+            if (t == null) { AddTab(url, true); return; }
+            if (t.Core != null) NavigateTab(t, url);
+            else t.PendingUrl = url;
+        }
+
+        static void NavigateTab(BrowserTab tab, string url)
+        {
+            try { tab.Core.Navigate(url); }
+            catch (ArgumentException) { tab.Core.Navigate(string.Format(AppSettings.Current.SearchTemplate, Uri.EscapeDataString(url))); }
+        }
+
+        void ReloadOrStop()
+        {
+            var t = Current;
+            if (t?.Core == null) return;
+            if (t.Loading) t.Core.Stop(); else t.Core.Reload();
+        }
+
+        void Address_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                string url = NormalizeInput(address.Text);
+                if (url == null) return;
+                if (e.Alt) AddTab(url, true, tabStrip.Tabs.IndexOf(Current) + 1); // Alt+Enter: open in new tab
+                else Navigate(url);
+                Current?.View?.Focus();
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                address.Text = "";
+                Current?.View?.Focus();
+            }
+        }
+
+        /// <summary>Turns what was typed into a URL: web address, LAN address, file path or a search.</summary>
+        static string NormalizeInput(string text)
+        {
+            string t = (text ?? "").Trim();
+            if (t.Length == 0) return null;
+            if (Regex.IsMatch(t, @"^[a-zA-Z][a-zA-Z0-9+.-]*://") ||
+                Regex.IsMatch(t, @"^(about|data|view-source|edge|chrome|mailto):", RegexOptions.IgnoreCase))
+                return t;
+            if (Regex.IsMatch(t, @"^[a-zA-Z]:\\") || t.StartsWith(@"\\"))
+                return new Uri(t).AbsoluteUri;
+            if (t.IndexOf(' ') < 0)
+            {
+                // localhost, IPs and bare host:port (home lab servers) -> http
+                if (Regex.IsMatch(t, @"^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+\])(:\d+)?([/?#].*)?$", RegexOptions.IgnoreCase) ||
+                    Regex.IsMatch(t, @"^[\w-]+:\d+([/?#].*)?$"))
+                    return "http://" + t;
+                if (Regex.IsMatch(t, @"^[^/\s]+\.[a-zA-Z]{2,}(:\d+)?([/?#].*)?$"))
+                    return "https://" + t;
+            }
+            return string.Format(AppSettings.Current.SearchTemplate, Uri.EscapeDataString(t));
+        }
+
+        /// <summary>Chrome-style: hide https:// and a lone trailing slash; hide the New Tab page URL entirely.</summary>
+        static string DisplayUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url) || AppEnv.IsNewTab(url) || url == "about:blank") return "";
+            if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) url = url.Substring(8);
+            if (url.EndsWith("/") && url.IndexOf('/') == url.Length - 1) url = url.Substring(0, url.Length - 1);
+            return url;
+        }
+
+        static string TitleFromUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url) || AppEnv.IsNewTab(url)) return "New Tab";
+            if (url.StartsWith(AppEnv.HistoryUrl, StringComparison.OrdinalIgnoreCase)) return "History";
+            if (url.StartsWith(AppEnv.SettingsUrl, StringComparison.OrdinalIgnoreCase)) return "Settings";
+            if (url.StartsWith(AppEnv.BookmarksUrl, StringComparison.OrdinalIgnoreCase)) return "Bookmarks";
+            if (url.StartsWith(AppEnv.PasswordsUrl, StringComparison.OrdinalIgnoreCase)) return "Passwords";
+            return Uri.TryCreate(url, UriKind.Absolute, out Uri u) && !string.IsNullOrEmpty(u.Host) ? u.Host : url;
+        }
+
+        void FocusAddress()
+        {
+            address.Focus();
+            address.SelectAll();
+        }
+
+        void UpdateChrome()
+        {
+            if (IsDisposed) return;
+            var t = Current;
+            string url = t?.Url;
+            if (!address.Focused) address.Text = DisplayUrl(url);
+            navBar.Address.Glyph = string.IsNullOrEmpty(url) || AppEnv.IsNewTab(url) || url == "about:blank" ? "" // search
+                                 : AppEnv.IsHome(url) ? ""                                                      // settings gear
+                                 : url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? ""        // padlock
+                                 : "";                                                                         // info
+            navBar.Address.ShowLogo = AppEnv.IsHome(url) && !AppEnv.IsNewTab(url);
+            bool canBookmark = Bookmarkable(url);
+            navBar.Address.ShowStar = canBookmark;
+            navBar.Address.Starred = canBookmark && Bookmarks.Find(url) != null;
+            backBtn.Enabled = t?.Core?.CanGoBack ?? false;
+            fwdBtn.Enabled = t?.Core?.CanGoForward ?? false;
+            bool loading = t != null && t.Loading;
+            reloadBtn.Text = loading ? "" : "";
+            reloadBtn.ToolTipText = loading ? "Stop (Esc)" : "Reload (F5)";
+            Text = (t != null && !string.IsNullOrEmpty(t.Title) ? t.Title + " - " : "") + AppEnv.AppName + (isPrivate ? " (Private)" : "");
+            UpdateStoreButton();
+        }
+
+        // ================================================================== find on page
+
+        void ShowFind()
+        {
+            if (Current?.Core == null) return;
+            PositionOverlays();
+            findBar.Visible = true;
+            findBar.BringToFront();
+            findBar.Box.Focus();
+            findBar.Box.SelectAll();
+            if (findBar.Box.Text.Length > 0) { findLast = ""; DoFind(findBar.Box.Text, false); }
+        }
+
+        void HideFind()
+        {
+            if (!findBar.Visible) return;
+            findBar.Visible = false;
+            findLast = "";
+            var core = Current?.Core;
+            if (core != null)
+            {
+                _ = core.ExecuteScriptAsync("window.getSelection && window.getSelection().removeAllRanges()");
+                Current.View.Focus();
+            }
+        }
+
+        async void DoFind(string text, bool backwards)
+        {
+            var core = Current?.Core;
+            if (core == null) return;
+            bool fresh = text != findLast;
+            findLast = text;
+            if (string.IsNullOrEmpty(text))
+            {
+                findBar.SetCount(0, 0);
+                try { await core.ExecuteScriptAsync("window.getSelection().removeAllRanges()"); } catch { }
+                return;
+            }
+            string js =
+                "(function(){var t=" + new JavaScriptSerializer().Serialize(text) + ";" +
+                (fresh ? "window.getSelection().removeAllRanges();" : "") +
+                "var f=window.find(t,false," + (backwards ? "true" : "false") + ",true,false,false,false);" +
+                "var n=0;try{var b=(document.body.innerText||'').toLowerCase(),q=t.toLowerCase(),i=0;" +
+                "while((i=b.indexOf(q,i))!==-1){n++;i+=q.length;}}catch(e){}" +
+                "return (f?1:0)+'|'+n;})()";
+            try
+            {
+                string r = (await core.ExecuteScriptAsync(js)).Trim('"');
+                var parts = r.Split('|');
+                bool found = parts[0] == "1";
+                int total = parts.Length > 1 && int.TryParse(parts[1], out int n) ? n : 0;
+                if (!found) total = Math.Max(total, 0);
+                if (!found || total == 0) findIndex = 0;
+                else if (fresh) findIndex = 1;
+                else findIndex = backwards ? (findIndex <= 1 ? total : findIndex - 1) : (findIndex >= total ? 1 : findIndex + 1);
+                findTotal = found ? Math.Max(total, 1) : 0;
+                findBar.SetCount(findIndex, findTotal);
+            }
+            catch { }
+        }
+
+        // ================================================================== password manager (web pages)
+
+        AccountPicker picker;
+        string[] pendingSave; // { url, user, password } waiting for Save / Never
+
+        static string Str(Dictionary<string, object> m, string key) => m.ContainsKey(key) ? m[key] as string : null;
+
+        static double Num(Dictionary<string, object> m, string key, double fallback = 0)
+        {
+            try { return m.ContainsKey(key) && m[key] != null ? Convert.ToDouble(m[key]) : fallback; } catch { return fallback; }
+        }
+
+        static List<string> Ids(Dictionary<string, object> m) =>
+            m.ContainsKey("ids") && m["ids"] is object[] a ? a.Where(o => o != null).Select(o => o.ToString()).ToList() : new List<string>();
+
+        /// <summary>Messages from ordinary websites: only the login helper script uses them.</summary>
+        void HandleWebPageMessage(BrowserTab tab, string source, Dictionary<string, object> m)
+        {
+            switch (Str(m, "cmd"))
+            {
+                case "pw.focus":
+                    {
+                        if (tab != Current || tab.Core == null) return;
+                        var creds = Vault.For(source);
+                        if (creds.Count == 0) return;
+                        double dpr = Num(m, "dpr", 1);
+                        var pt = tab.View.PointToScreen(new Point((int)(Num(m, "x") * dpr), (int)(Num(m, "y") * dpr) + S(4)));
+                        ShowPicker(tab, creds, pt);
+                        break;
+                    }
+                case "pw.blur":
+                    ClosePickerSoon();
+                    break;
+                case "pw.submit":
+                    {
+                        if (isPrivate || !AppSettings.Current.SavePasswords || Vault.IsNever(source)) return;
+                        string pass = Str(m, "password");
+                        if (string.IsNullOrEmpty(pass)) return;
+                        tab.LoginUrl = source;
+                        tab.LoginUser = Str(m, "username") ?? "";
+                        tab.LoginPass = pass;
+                        // Offer to save after the next page loads; single-page apps that don't navigate get it after 2.5 s.
+                        var timer = new System.Windows.Forms.Timer { Interval = 2500 };
+                        timer.Tick += (s, e) => { timer.Stop(); timer.Dispose(); OfferSave(tab); };
+                        timer.Start();
+                        break;
+                    }
+            }
+        }
+
+        void ShowPicker(BrowserTab tab, List<Credential> creds, Point screenPoint)
+        {
+            ClosePicker();
+            picker = new AccountPicker(creds);
+            var wa = Screen.FromPoint(screenPoint).WorkingArea;
+            int x = Math.Max(wa.Left, Math.Min(screenPoint.X, wa.Right - picker.Width));
+            int y = screenPoint.Y + picker.Height > wa.Bottom ? screenPoint.Y - picker.Height - S(40) : screenPoint.Y;
+            picker.Location = new Point(x, y);
+            picker.Picked += c => { ClosePicker(); FillCredential(tab, c); };
+            picker.ManageClicked += () => { ClosePicker(); OpenSingleton(AppEnv.PasswordsUrl); };
+            picker.Show(this);
+        }
+
+        void ClosePicker()
+        {
+            if (picker == null) return;
+            var p = picker;
+            picker = null;
+            p.Close();
+            p.Dispose();
+        }
+
+        void ClosePickerSoon()
+        {
+            var t = new System.Windows.Forms.Timer { Interval = 300 };
+            t.Tick += (s, e) =>
+            {
+                t.Stop(); t.Dispose();
+                if (picker != null && !picker.Bounds.Contains(Cursor.Position)) ClosePicker();
+            };
+            t.Start();
+        }
+
+        async void FillCredential(BrowserTab tab, Credential c)
+        {
+            var core = tab.Core;
+            if (core == null || Vault.SiteOf(core.Source) != Vault.SiteOf(c.Url)) return; // never fill into a different site
+            var ser = new JavaScriptSerializer();
+            try { await core.ExecuteScriptAsync("window.__swiftletFill && window.__swiftletFill(" + ser.Serialize(c.Username ?? "") + "," + ser.Serialize(c.Password ?? "") + ")"); }
+            catch { }
+        }
+
+        void OfferSave(BrowserTab tab)
+        {
+            if (tab.Closed || tab.LoginPass == null) return;
+            string url = tab.LoginUrl, user = tab.LoginUser, pass = tab.LoginPass;
+            tab.LoginPass = null;
+            string kind = Vault.Classify(url, user, pass);
+            if (kind == "same") return;
+            pendingSave = new[] { url, user, pass };
+            string who = user.Length > 0 ? user + " on " : "";
+            saveBar.SetMessage((kind == "update" ? "Update the saved password for " : "Save password for ") + who + Vault.SiteOf(url) + "?\n" +
+                               "Passwords are encrypted and stay on this PC.", kind == "update");
+            PositionOverlays();
+            saveBar.Visible = true;
+            saveBar.BringToFront();
+        }
+
+        void HideSaveBar()
+        {
+            saveBar.Visible = false;
+            pendingSave = null;
+        }
+
+        void PositionOverlays()
+        {
+            int right = content.Width - S(20);
+            findBar.Location = new Point(Math.Max(0, right - findBar.Width), 0);
+            saveBar.Location = new Point(Math.Max(0, right - saveBar.Width), findBar.Visible ? findBar.Bottom + S(8) : S(8));
+        }
+
+        static void CopySecret(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            try { Clipboard.SetText(text); } catch { return; }
+            var t = new System.Windows.Forms.Timer { Interval = 30000 };
+            t.Tick += (s, e) =>
+            {
+                t.Stop(); t.Dispose();
+                try { if (Clipboard.ContainsText() && Clipboard.GetText() == text) Clipboard.Clear(); } catch { }
+            };
+            t.Start();
+        }
+
+        // ================================================================== password & bookmark pages (swiftlet.home)
+
+        static void PostPasswords(CoreWebView2 core)
+        {
+            var items = Vault.Data.Items.OrderBy(c => Vault.SiteOf(c.Url)).ThenBy(c => c.Username)
+                .Select(c => new { id = c.Id, site = Vault.SiteOf(c.Url) ?? c.Url, url = c.Url, username = c.Username ?? "" }).ToList();
+            Post(core, new { type = "pw.list", items, hasMaster = Vault.HasMaster });
+        }
+
+        static Dictionary<string, object> NodeJson(Bookmark n)
+        {
+            var d = new Dictionary<string, object> { ["id"] = n.Id, ["title"] = n.Title ?? n.Url ?? "" };
+            if (n.IsFolder) d["children"] = n.Children.Select(NodeJson).ToList();
+            else
+            {
+                d["url"] = n.Url;
+                d["icon"] = !string.IsNullOrEmpty(n.Icon) ? "data:image/png;base64," + n.Icon : Favicons.PageUrl(n.Url);
+            }
+            return d;
+        }
+
+        static void PostBookmarks(CoreWebView2 core) => Post(core, new { type = "bm", root = NodeJson(Bookmarks.Root) });
+
+        /// <summary>Sends fresh data to every open Swiftlet page whose address starts with pageUrl.</summary>
+        void RefreshPages(string pageUrl, Action<CoreWebView2> post)
+        {
+            foreach (var t in tabStrip.Tabs.Where(x => x.Core != null && (x.Url ?? "").StartsWith(pageUrl, StringComparison.OrdinalIgnoreCase)))
+                post(t.Core);
+        }
+
+        void PageStatus(CoreWebView2 page, string msg)
+        {
+            if (page != null) { Post(page, new { type = "pw.status", status = msg }); Post(page, new { type = "import.done", status = msg }); }
+            else MessageBox.Show(this, msg, AppEnv.AppName);
+        }
+
+        void ImportPasswordsCsv(CoreWebView2 page)
+        {
+            using (var dlg = new OpenFileDialog { Filter = "Password export (*.csv)|*.csv", Title = "Import passwords from a CSV file" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    int n = Vault.ImportCsv(dlg.FileName);
+                    PageStatus(page, "Imported " + n + " passwords.");
+                    if (MessageBox.Show(this, "Imported " + n + " passwords into Swiftlet.\n\nThe CSV file contains your passwords in plain text. Delete it now?",
+                            AppEnv.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                        File.Delete(dlg.FileName);
+                }
+                catch (Exception ex) { PageStatus(page, "Couldn't import that file: " + ex.Message); }
+            }
+        }
+
+        void ExportPasswordsCsv(CoreWebView2 page)
+        {
+            if (Vault.Data.Items.Count == 0) { PageStatus(page, "There are no saved passwords to export."); return; }
+            if (!Vault.EnsureUnlocked(this, "Enter your master password to export your passwords.")) return;
+            if (MessageBox.Show(this, "The exported file is NOT encrypted: anyone who opens it can read your passwords.\n\n" +
+                    "Import it where you need it, then delete it.", "Export passwords", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+            using (var dlg = new SaveFileDialog { Filter = "CSV file (*.csv)|*.csv", FileName = "Swiftlet Passwords.csv", Title = "Export passwords" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try { Vault.ExportCsv(dlg.FileName); PageStatus(page, "Exported " + Vault.Data.Items.Count + " passwords."); }
+                catch (Exception ex) { PageStatus(page, "Couldn't export: " + ex.Message); }
+            }
+        }
+
+        void ExportHistoryCsv(CoreWebView2 page)
+        {
+            using (var dlg = new SaveFileDialog { Filter = "CSV file (*.csv)|*.csv", FileName = "Swiftlet History.csv", Title = "Export history" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try { Importer.ExportHistoryCsv(dlg.FileName); PageStatus(page, "Exported " + History.All.Count + " history entries."); }
+                catch (Exception ex) { PageStatus(page, "Couldn't export: " + ex.Message); }
+            }
+        }
+
+        void ChangeMasterPassword(CoreWebView2 page)
+        {
+            if (Vault.HasMaster)
+            {
+                Vault.Lock();
+                if (!Vault.EnsureUnlocked(this, "Enter your current master password.")) return;
+            }
+            var pw = PasswordPrompt.Create(this);
+            if (pw == null) return;
+            Vault.SetMaster(pw);
+            PageStatus(page, "Master password saved.");
+        }
+
+        /// <summary>Commands from Swiftlet's Bookmarks and Passwords pages. Returns false if not handled.</summary>
+        bool HandleManagerCommand(CoreWebView2 core, string cmd, Dictionary<string, object> m)
+        {
+            switch (cmd)
+            {
+                // ---- bookmark manager
+                case "bm.get": PostBookmarks(core); return true;
+                case "bm.move":
+                    Bookmarks.Move(Ids(m), Str(m, "target"), Str(m, "before"), Str(m, "after"));
+                    return true;
+                case "bm.delete": Bookmarks.Delete(Ids(m)); return true;
+                case "bar.toggle":
+                    AppSettings.Current.ShowBookmarksBar = m.ContainsKey("on") && m["on"] is bool on && on;
+                    AppSettings.Save();
+                    return true;
+                case "bm.update": Bookmarks.Update(Str(m, "id"), Str(m, "title"), Str(m, "url")); return true;
+                case "bm.folder.create": Bookmarks.CreateFolder(Bookmarks.ById(Str(m, "parent")) ?? Bookmarks.Root, Str(m, "name")); return true;
+
+                // ---- password manager
+                case "pw.list": PostPasswords(core); return true;
+                case "pw.reveal":
+                    {
+                        var c = Vault.ById(Str(m, "id"));
+                        if (c != null && Vault.EnsureUnlocked(this, "Enter your master password to show this password."))
+                            Post(core, new { type = "pw.revealed", id = c.Id, password = c.Password });
+                        return true;
+                    }
+                case "pw.copy":
+                    {
+                        var c = Vault.ById(Str(m, "id"));
+                        if (c == null) return true;
+                        if (Str(m, "field") == "username") { try { Clipboard.SetText(string.IsNullOrEmpty(c.Username) ? " " : c.Username); } catch { } PageStatus(core, "Username copied."); }
+                        else if (Vault.EnsureUnlocked(this, "Enter your master password to copy this password."))
+                        { CopySecret(c.Password); PageStatus(core, "Password copied. It's cleared from the clipboard in 30 seconds."); }
+                        return true;
+                    }
+                case "pw.add":
+                    {
+                        string url = Str(m, "url"), pass = Str(m, "password");
+                        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrEmpty(pass) || Vault.SiteOf(url) == null) { PageStatus(core, "Enter a website and a password."); return true; }
+                        Vault.Upsert(url, Str(m, "username") ?? "", pass);
+                        PageStatus(core, "Password saved.");
+                        return true;
+                    }
+                case "pw.update":
+                    {
+                        if (!Vault.EnsureUnlocked(this, "Enter your master password to edit this password.")) return true;
+                        Vault.Edit(Str(m, "id"), Str(m, "url"), Str(m, "username"), Str(m, "password"));
+                        PageStatus(core, "Password updated.");
+                        return true;
+                    }
+                case "pw.delete": Vault.Delete(Ids(m)); return true;
+                case "pw.import": ImportPasswordsCsv(core); return true;
+                case "pw.export": ExportPasswordsCsv(core); return true;
+                case "pw.lock": Vault.Lock(); return true;
+                case "pw.master": ChangeMasterPassword(core); return true;
+
+                // ---- history import / export
+                case "import.history":
+                    {
+                        string msg;
+                        int id = m.ContainsKey("id") ? Convert.ToInt32(m["id"]) : -1;
+                        if (id < 0 || id >= Importer.Sources.Count) msg = "That browser wasn't found.";
+                        else
+                        {
+                            var src = Importer.Sources[id];
+                            try { msg = "Imported " + Importer.ImportHistory(src) + " history entries from " + src.Name + "."; }
+                            catch (Exception ex) { msg = "Couldn't import history from " + src.Name + ": " + ex.Message; }
+                        }
+                        Post(core, new { type = "import.done", status = msg });
+                        return true;
+                    }
+                case "history.export": ExportHistoryCsv(core); return true;
+            }
+            return false;
+        }
+
+        void OnVaultChanged()
+        {
+            if (IsDisposed) return;
+            RefreshPages(AppEnv.PasswordsUrl, PostPasswords);
+        }
+
+        void OnFaviconsUpdated()
+        {
+            if (IsDisposed) return;
+            FillBookmarkBar();
+            RefreshPages(AppEnv.BookmarksUrl, PostBookmarks);
+        }
+
+        // ================================================================== built-in pages (swiftlet.home)
+
+        static string ToJson(object o) => new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(o);
+
+        static void Post(CoreWebView2 core, object message)
+        {
+            try { core.PostWebMessageAsJson(ToJson(message)); } catch { }
+        }
+
+        static void PostInit(CoreWebView2 core)
+        {
+            var st = AppSettings.Current;
+            string engine = "";
+            try { engine = core.Environment.BrowserVersionString; } catch { }
+            Post(core, new
+            {
+                type = "init",
+                dark = Theme.IsDark,
+                searchUrl = st.SearchTemplate,
+                searchName = st.SearchName,
+                settings = st,
+                version = Updater.CurrentVersion.ToString(),
+                engine,
+                dataDir = AppEnv.DataDir,
+                defaultRepo = AppEnv.DefaultUpdateRepo,
+                installed = Updater.IsInstalled,
+                restartNeeded = AppEnv.WantForceDark != AppEnv.ForceDarkActive
+            });
+        }
+
+        static void PostHistory(CoreWebView2 core)
+        {
+            var items = History.All.AsEnumerable().Reverse()
+                .Select(h => new { url = h.Url, title = h.Title, time = h.Time }).ToList();
+            Post(core, new { type = "history", items });
+        }
+
+        async void OnPageMessage(BrowserTab tab, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            Dictionary<string, object> m;
+            try { m = new JavaScriptSerializer().DeserializeObject(e.WebMessageAsJson) as Dictionary<string, object>; }
+            catch { return; }
+            var core = tab.Core;
+            if (m == null || core == null || !m.ContainsKey("cmd")) return;
+            // Websites can only use the login helper; everything else is for Swiftlet's own pages.
+            if (!AppEnv.IsHome(e.Source)) { HandleWebPageMessage(tab, e.Source, m); return; }
+            if (HandleManagerCommand(core, m["cmd"] as string, m)) return;
+
+            switch (m["cmd"] as string)
+            {
+                case "init":
+                    PostInit(core);
+                    break;
+                case "history.get":
+                    PostHistory(core);
+                    break;
+                case "history.delete":
+                    if (m.ContainsKey("times") && m["times"] is object[] times)
+                        History.Delete(times.Select(o => Convert.ToInt64(o)));
+                    break;
+                case "settings.set":
+                    if (m.ContainsKey("settings")) SaveSettingsFromPage(m["settings"]);
+                    break;
+                case "update.check":
+                    await CheckForUpdatesAsync(false, core);
+                    break;
+                case "restart":
+                    Updater.Restart();
+                    break;
+                case "private":
+                    OpenWindow(null, true);
+                    break;
+                case "import.wizard":
+                    ImportWizard.ShowSingle(this);
+                    break;
+                case "openData":
+                    OpenFolder(AppEnv.DataDir);
+                    break;
+                case "import.list":
+                    var sources = Importer.Detect();
+                    Post(core, new { type = "import.sources", items = sources.Select((x, i) => new { id = i, name = x.Name }).ToList() });
+                    break;
+                case "import.run":
+                    {
+                        string msg;
+                        int id = m.ContainsKey("id") ? Convert.ToInt32(m["id"]) : -1;
+                        if (id < 0 || id >= Importer.Sources.Count) msg = "That browser wasn't found.";
+                        else
+                        {
+                            var src = Importer.Sources[id];
+                            try { msg = "Imported " + Importer.Import(src) + " new bookmarks from " + src.Name + "."; }
+                            catch (Exception ex) { msg = "Couldn't import from " + src.Name + ": " + ex.Message; }
+                        }
+                        Post(core, new { type = "import.done", status = msg });
+                    }
+                    break;
+                case "import.html":
+                    ImportHtmlFile(core);
+                    break;
+                case "export.html":
+                    ExportHtmlFile(core);
+                    break;
+                case "clearData":
+                    await ClearDataAsync(m.ContainsKey("what") ? m["what"] as string : "browsing");
+                    if (tab.Core != null && (tab.Url ?? "").StartsWith(AppEnv.HistoryUrl, StringComparison.OrdinalIgnoreCase))
+                        PostHistory(tab.Core);
+                    break;
+            }
+        }
+
+        static void SaveSettingsFromPage(object raw)
+        {
+            try
+            {
+                var incoming = new JavaScriptSerializer().ConvertToType<AppSettings>(raw);
+                if (incoming == null) return;
+                incoming.LastUpdateCheck = AppSettings.Current.LastUpdateCheck;
+                AppSettings.Current = incoming;
+                Theme.Apply(incoming.Theme);
+                AppSettings.Save(); // raises Changed -> every window re-applies
+            }
+            catch { }
+        }
+
+        // ================================================================== settings & theme
+
+        void OnSettingsChanged()
+        {
+            if (IsDisposed) return;
+            Theme.Apply(AppSettings.Current.Theme);
+            ApplyTheme();
+            ApplySettingsToUi();
+            foreach (var t in tabStrip.Tabs.Where(x => x.Core != null))
+            {
+                ApplyCoreSettings(t.Core);
+                if (AppEnv.IsHome(t.Url)) PostInit(t.Core); // refresh New Tab / Settings / History pages
+            }
+        }
+
+        void ApplySettingsToUi()
+        {
+            bookmarkBar.Visible = AppSettings.Current.ShowBookmarksBar && !fullscreen;
+            navBar.Address.Placeholder = "Search " + AppSettings.Current.SearchName + " or type a URL";
+        }
+
+        void ApplyTheme()
+        {
+            BackColor = Theme.Frame;
+            content.BackColor = Theme.Toolbar;
+            navBar.ApplyTheme();
+            bookmarkBar.BackColor = Theme.Toolbar;
+            storeBtn.BackColor = updateBtn.BackColor = Theme.Accent;
+            privateLabel.ForeColor = Theme.Accent;
+            findBar.ApplyTheme();
+            saveBar.ApplyTheme();
+            foreach (var t in tabStrip.Tabs.Where(x => x.View != null)) t.View.DefaultBackgroundColor = Theme.Toolbar;
+            Theme.ApplyWindowFrame(this);
+            tabStrip.Invalidate();
+            Invalidate(true);
+        }
+
+        // ================================================================== updates
+
+        async Task CheckForUpdatesAsync(bool silent, CoreWebView2 page = null)
+        {
+            var st = AppSettings.Current;
+            if (string.IsNullOrWhiteSpace(st.EffectiveUpdateRepo))
+            {
+                if (page != null) Post(page, new { type = "update", status = "Enter the GitHub repository above first." });
+                else if (!silent) OpenSingleton(AppEnv.SettingsUrl + "#updates");
+                return;
+            }
+            try
+            {
+                var rel = await Updater.CheckAsync(st.EffectiveUpdateRepo);
+                st.LastUpdateCheck = DateTime.UtcNow.Ticks;
+                AppSettings.Save(false);
+                if (rel == null)
+                {
+                    string msg = "Swiftlet is up to date (version " + Updater.CurrentVersion + ").";
+                    if (page != null) Post(page, new { type = "update", status = msg });
+                    else if (!silent) MessageBox.Show(this, msg, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                pendingRelease = rel;
+                foreach (var w in AllWindows) w.updateBtn.Visible = true;
+                if (page != null) Post(page, new { type = "update", status = "Version " + rel.Version + " is available. Click Update in the toolbar to install it." });
+                else if (!silent) PromptInstall();
+            }
+            catch (Exception ex)
+            {
+                if (page != null) Post(page, new { type = "update", status = "Couldn't check for updates: " + ex.Message });
+                else if (!silent) MessageBox.Show(this, "Couldn't check for updates.\n\n" + ex.Message, AppEnv.AppName,
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        async void PromptInstall()
+        {
+            var rel = pendingRelease;
+            if (rel == null) return;
+            if (MessageBox.Show(this,
+                    "Swiftlet " + rel.Version + " is available (you have " + Updater.CurrentVersion + ").\n\nInstall it now? Swiftlet will close and reopen with your tabs.",
+                    "Update Swiftlet", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
+            try
+            {
+                updateBtn.Text = "Updating…";
+                await Updater.InstallAsync(rel);
+            }
+            catch (Exception ex)
+            {
+                updateBtn.Text = "Update";
+                MessageBox.Show(this, "The update failed.\n\n" + ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        // ================================================================== custom title bar
+
+        const int WM_NCCALCSIZE = 0x83, WM_NCHITTEST = 0x84;
+        const int HTCLIENT = 1, HTCAPTION = 2, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct RECT { public int Left, Top, Right, Bottom; }
+
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        bool CustomFrame => FormBorderStyle == FormBorderStyle.Sizable;
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // Ask Windows to recalculate the frame so our WM_NCCALCSIZE (no caption) takes effect.
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0020); // NOMOVE|NOSIZE|NOZORDER|FRAMECHANGED
+            Theme.ApplyWindowFrame(this);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero && CustomFrame)
+            {
+                // First RECT of NCCALCSIZE_PARAMS is the proposed window rect; keep its top so no caption is drawn.
+                var before = (RECT)Marshal.PtrToStructure(m.LParam, typeof(RECT));
+                base.WndProc(ref m);
+                var after = (RECT)Marshal.PtrToStructure(m.LParam, typeof(RECT));
+                after.Top = before.Top;
+                if (WindowState == FormWindowState.Maximized)
+                    after.Top += GetSystemMetrics(33 /*SM_CYFRAME*/) + GetSystemMetrics(92 /*SM_CXPADDEDBORDER*/);
+                Marshal.StructureToPtr(after, m.LParam, false);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            base.WndProc(ref m);
+
+            if (m.Msg == WM_NCHITTEST && m.Result == (IntPtr)HTCLIENT && CustomFrame)
+            {
+                long lp = m.LParam.ToInt64();
+                var p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+                if (WindowState != FormWindowState.Maximized && p.Y < S(5))
+                    m.Result = (IntPtr)(p.X < S(10) ? HTTOPLEFT : p.X > Width - S(10) ? HTTOPRIGHT : HTTOP);
+                else if (tabStrip.Visible && p.Y < tabStrip.Bottom)
+                    m.Result = (IntPtr)HTCAPTION; // empty tab-strip space drags the window
+            }
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            tabStrip.Invalidate(); // maximize/restore glyph
+        }
+
+        // ================================================================== keyboard
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (HandleShortcut(keyData)) return true;
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        bool HandleShortcut(Keys k)
+        {
+            switch (k)
+            {
+                case Keys.Control | Keys.T: NewTab(); return true;
+                case Keys.Control | Keys.N: OpenWindow(null, false); return true;
+                case Keys.Control | Keys.Shift | Keys.N: OpenWindow(null, true); return true;
+                case Keys.Control | Keys.W:
+                case Keys.Control | Keys.F4: CloseTab(Current); return true;
+                case Keys.Control | Keys.Shift | Keys.T: ReopenClosedTab(); return true;
+                case Keys.Control | Keys.L:
+                case Keys.Alt | Keys.D:
+                case Keys.F6: FocusAddress(); return true;
+                case Keys.F5:
+                case Keys.Control | Keys.R: Current?.Core?.Reload(); return true;
+                case Keys.Alt | Keys.Left: Current?.Core?.GoBack(); return true;
+                case Keys.Alt | Keys.Right: Current?.Core?.GoForward(); return true;
+                case Keys.Alt | Keys.Home: Navigate(AppSettings.Current.HomeUrl); return true;
+                case Keys.Control | Keys.Tab:
+                case Keys.Control | Keys.PageDown: CycleTab(1); return true;
+                case Keys.Control | Keys.Shift | Keys.Tab:
+                case Keys.Control | Keys.PageUp: CycleTab(-1); return true;
+                case Keys.F11: SetFullscreen(!fullscreen); return true;
+                case Keys.Control | Keys.J: Current?.Core?.OpenDefaultDownloadDialog(); return true;
+                case Keys.Control | Keys.D: ToggleBookmark(); return true;
+                case Keys.Control | Keys.Shift | Keys.B: ToggleBookmarkBar(); return true;
+                case Keys.Control | Keys.H: OpenSingleton(AppEnv.HistoryUrl); return true;
+                case Keys.Control | Keys.Shift | Keys.O: OpenSingleton(AppEnv.BookmarksUrl); return true;
+                case Keys.Control | Keys.F: ShowFind(); return true;
+                case Keys.F3: if (findBar.Visible) DoFind(findBar.Box.Text, false); else ShowFind(); return true;
+                case Keys.Shift | Keys.F3: if (findBar.Visible) DoFind(findBar.Box.Text, true); else ShowFind(); return true;
+            }
+            // Ctrl+1..8 = that tab, Ctrl+9 = last tab
+            if ((k & Keys.Modifiers) == Keys.Control)
+            {
+                Keys code = k & Keys.KeyCode;
+                if (code >= Keys.D1 && code <= Keys.D9 && tabStrip.Tabs.Count > 0)
+                {
+                    int n = code - Keys.D1;
+                    SelectTab(code == Keys.D9 ? tabStrip.Tabs[tabStrip.Tabs.Count - 1] : tabStrip.Tabs[Math.Min(n, tabStrip.Tabs.Count - 1)]);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void SetFullscreen(bool on)
+        {
+            if (on == fullscreen) return;
+            fullscreen = on;
+            SuspendLayout();
+            if (on)
+            {
+                prevState = WindowState;
+                prevBorder = FormBorderStyle;
+                if (WindowState == FormWindowState.Maximized) WindowState = FormWindowState.Normal;
+                prevBounds = Bounds;
+                tabStrip.Visible = false;
+                navBar.Visible = false;
+                bookmarkBar.Visible = false;
+                FormBorderStyle = FormBorderStyle.None;
+                Bounds = Screen.FromControl(this).Bounds;
+            }
+            else
+            {
+                FormBorderStyle = prevBorder;
+                tabStrip.Visible = true;
+                navBar.Visible = true;
+                bookmarkBar.Visible = AppSettings.Current.ShowBookmarksBar;
+                Bounds = prevBounds;
+                WindowState = prevState;
+                var core = Current?.Core;
+                if (core != null && core.ContainsFullScreenElement)
+                    _ = core.ExecuteScriptAsync("document.exitFullscreen && document.exitFullscreen()");
+            }
+            ResumeLayout();
+        }
+
+        // ================================================================== extensions UI
+
+        static async Task RefreshAllExtensionsAsync()
+        {
+            foreach (var w in AllWindows) await w.RefreshExtensionsAsync();
+        }
+
+        async Task RefreshExtensionsAsync()
+        {
+            if (isPrivate || IsDisposed) return; // extensions don't run in private windows
+            var old = extInfos;
+            try { extInfos = await extensions.ListAsync(S(18)); }
+            catch { extInfos = new List<ExtInfo>(); }
+
+            foreach (var b in extButtons) { toolbar.Items.Remove(b); b.Dispose(); }
+            extButtons.Clear();
+
+            int idx = toolbar.Items.IndexOf(extMenuBtn);
+            foreach (var info in extInfos.Where(i => i.Enabled))
+            {
+                var b = new ToolStripButton
+                {
+                    ToolTipText = info.Name, AutoToolTip = false,
+                    AutoSize = false, Size = new Size(S(34), S(34)), Margin = new Padding(S(1), 0, S(1), 0)
+                };
+                if (info.Icon != null)
+                {
+                    b.Image = info.Icon;
+                    b.ImageScaling = ToolStripItemImageScaling.None;
+                    b.DisplayStyle = ToolStripItemDisplayStyle.Image;
+                }
+                else
+                {
+                    b.Text = info.Name.Substring(0, 1).ToUpperInvariant();
+                    b.Font = new Font("Segoe UI Semibold", 9f);
+                    b.DisplayStyle = ToolStripItemDisplayStyle.Text;
+                }
+                var captured = info;
+                b.MouseUp += (s, e) =>
+                {
+                    if (e.Button == MouseButtons.Left) OnExtensionButton(captured, b);
+                    else if (e.Button == MouseButtons.Right) ShowExtensionContextMenu(captured, b);
+                };
+                toolbar.Items.Insert(idx++, b);
+                extButtons.Add(b);
+            }
+
+            // icons are shared per ListAsync call; only dispose ones no longer used by any window
+            if (!ReferenceEquals(old, extInfos)) foreach (var o in old) if (o.Icon != null && !extInfos.Any(n => ReferenceEquals(n.Icon, o.Icon))) o.Icon.Dispose();
+            UpdateStoreButton();
+        }
+
+        void OnExtensionButton(ExtInfo info, ToolStripItem button)
+        {
+            if (info.PopupPath != null) ShowPopup(info, button);
+            else if (info.OptionsPath != null) AddTab(info.Url(info.OptionsPath), true);
+            else ShowExtensionContextMenu(info, button);
+        }
+
+        void ShowExtensionContextMenu(ExtInfo info, ToolStripItem button)
+        {
+            var cms = new ContextMenuStrip();
+            Theme.RoundCorners(cms);
+            AddExtensionActions(cms.Items, info);
+            cms.Closed += (s, e) => BeginInvoke((Action)cms.Dispose);
+            cms.Show(toolbar, new Point(button.Bounds.Left, button.Bounds.Bottom));
+        }
+
+        void ShowPopup(ExtInfo info, ToolStripItem button)
+        {
+            Point anchor = button != null && button.Owner == toolbar && button.Available
+                ? toolbar.PointToScreen(new Point(button.Bounds.Right, button.Bounds.Bottom))
+                : toolbar.PointToScreen(new Point(toolbar.Width - S(8), toolbar.Height));
+            var popup = new PopupForm(info.Url(info.PopupPath), anchor, url => AddTab(url, true));
+            popup.Show(this);
+        }
+
+        void AddExtensionActions(ToolStripItemCollection items, ExtInfo info)
+        {
+            var header = new ToolStripMenuItem(info.Name) { Enabled = false };
+            items.Add(header);
+            if (!string.IsNullOrEmpty(info.Source)) items.Add(new ToolStripMenuItem("From: " + info.Source) { Enabled = false });
+            items.Add(new ToolStripSeparator());
+            if (info.Enabled && info.PopupPath != null)
+                items.Add(Item("Open", null, (s, e) => ShowPopup(info, extButtons.FirstOrDefault(b => b.ToolTipText == info.Name))));
+            if (info.Enabled && info.OptionsPath != null)
+                items.Add(Item("Options", null, (s, e) => AddTab(info.Url(info.OptionsPath), true)));
+            items.Add(Item(info.Enabled ? "Turn off" : "Turn on", null,
+                async (s, e) => await RunExtensionOpAsync(() => extensions.SetEnabledAsync(info.Id, !info.Enabled))));
+            items.Add(Item("Remove…", null, async (s, e) =>
+            {
+                if (MessageBox.Show(this, "Remove \"" + info.Name + "\" from Swiftlet?", AppEnv.AppName,
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    await RunExtensionOpAsync(() => extensions.RemoveAsync(info.Id));
+            }));
+            if (info.Folder != null) items.Add(Item("Open folder", null, (s, e) => OpenFolder(info.Folder)));
+        }
+
+        void BuildExtensionsMenu()
+        {
+            var m = extMenuBtn.DropDownItems;
+            m.Clear();
+            if (extInfos.Count == 0)
+                m.Add(new ToolStripMenuItem(extensionsStarted ? "No extensions yet" : "Starting…") { Enabled = false });
+            foreach (var info in extInfos)
+            {
+                var it = new ToolStripMenuItem(info.Name + (info.Enabled ? "" : "   (off)")) { Image = info.Icon };
+                AddExtensionActions(it.DropDownItems, info);
+                m.Add(it);
+            }
+            m.Add(new ToolStripSeparator());
+            m.Add(Item("Browse Chrome Web Store", null, (s, e) => AddTab("https://chromewebstore.google.com/category/extensions", true)));
+            m.Add(Item("Browse Firefox Add-ons", null, (s, e) => AddTab("https://addons.mozilla.org/firefox/extensions/", true)));
+            m.Add(Item("Browse Edge Add-ons", null, (s, e) => AddTab("https://microsoftedge.microsoft.com/addons/Microsoft-Edge-Extensions-Home", true)));
+            m.Add(new ToolStripSeparator());
+            m.Add(Item("Install from link or ID…", null, (s, e) => InstallFromPrompt()));
+            m.Add(Item("Install from file (.crx / .xpi / .zip)…", null, (s, e) => InstallFromFile()));
+            m.Add(Item("Load unpacked folder…", null, (s, e) => LoadUnpacked()));
+        }
+
+        void UpdateStoreButton()
+        {
+            if (installing) return;
+            string url = Current?.Core?.Source;
+            if (!isPrivate && url != null && ExtensionManager.TryParseStoreUrl(url, out string kind, out string id))
+            {
+                storeTarget = new[] { kind, id };
+                storeBtn.Text = extensions.IsInstalled(kind, id) ? "Update in Swiftlet" : "Add to Swiftlet";
+                storeBtn.Visible = true;
+            }
+            else storeBtn.Visible = false;
+        }
+
+        void StoreBtn_Click(object sender, EventArgs e)
+        {
+            if (installing) return;
+            var p = storeTarget;
+            if (p == null) return;
+            _ = InstallAsync(() => extensions.InstallFromStoreAsync(p[0], p[1]));
+        }
+
+        void InstallFromPrompt()
+        {
+            string input = InputBox.Show(this, "Install extension",
+                "Paste a link from the Chrome Web Store, Firefox Add-ons or Edge Add-ons (or a Chrome extension ID):");
+            if (string.IsNullOrWhiteSpace(input)) return;
+            if (!ExtensionManager.TryParseStoreUrl(input.Trim(), out string kind, out string id))
+            {
+                MessageBox.Show(this, "That doesn't look like an extension link.\n\nExample: https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh",
+                    AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            _ = InstallAsync(() => extensions.InstallFromStoreAsync(kind, id));
+        }
+
+        void InstallFromFile()
+        {
+            using (var dlg = new OpenFileDialog { Filter = "Extension packages (*.crx;*.xpi;*.zip)|*.crx;*.xpi;*.zip", Title = "Install extension" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                string path = dlg.FileName;
+                _ = InstallAsync(() => extensions.InstallFromFileAsync(path));
+            }
+        }
+
+        void LoadUnpacked()
+        {
+            using (var dlg = new FolderBrowserDialog { Description = "Choose the extension folder (the one containing manifest.json)" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                string path = dlg.SelectedPath;
+                _ = InstallAsync(() => extensions.LoadUnpackedAsync(path));
+            }
+        }
+
+        async Task InstallAsync(Func<Task<string>> op)
+        {
+            if (installing) return;
+            if (!extensions.Ready)
+            {
+                MessageBox.Show(this, "The browser is still starting. Try again in a moment.", AppEnv.AppName);
+                return;
+            }
+            installing = true;
+            storeBtn.Text = "Installing…";
+            storeBtn.Visible = true;
+            string name = null;
+            Exception error = null;
+            try { name = await op(); }
+            catch (Exception ex) { error = ex; }
+            installing = false;
+            await RefreshAllExtensionsAsync();
+
+            if (error != null)
+                MessageBox.Show(this, "Couldn't install this extension.\n\n" + error.Message, AppEnv.AppName,
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else
+                MessageBox.Show(this, "\"" + name + "\" was added to Swiftlet.\n\nIts icon is next to the menu button; right-click it for options.",
+                    AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        async Task RunExtensionOpAsync(Func<Task> op)
+        {
+            try { await op(); }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            await RefreshAllExtensionsAsync();
+        }
+
+        // ================================================================== misc
+
+        /// <summary>what = "browsing" (history, cookies, cache), "passwords" or "autofill".</summary>
+        async Task ClearDataAsync(string what)
+        {
+            var profile = isPrivate ? LiveProfile() : (Current?.Core?.Profile ?? LiveProfile());
+            string question;
+            CoreWebView2BrowsingDataKinds kinds;
+            switch (what)
+            {
+                case "passwords":
+                    question = "Delete ALL passwords saved in Swiftlet? This can't be undone.";
+                    kinds = CoreWebView2BrowsingDataKinds.PasswordAutosave;
+                    break;
+                case "autofill":
+                    question = "Delete saved autofill data (names, addresses, phone numbers, emails)?";
+                    kinds = CoreWebView2BrowsingDataKinds.GeneralAutofill;
+                    break;
+                default:
+                    what = "browsing";
+                    question = "Clear history, cookies and cached files?\n\nYou'll be signed out of most sites. Bookmarks, saved passwords and extensions are kept.";
+                    kinds = CoreWebView2BrowsingDataKinds.BrowsingHistory | CoreWebView2BrowsingDataKinds.DownloadHistory |
+                            CoreWebView2BrowsingDataKinds.Cookies | CoreWebView2BrowsingDataKinds.DiskCache;
+                    break;
+            }
+            if (MessageBox.Show(this, question, AppEnv.AppName, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            try
+            {
+                if (profile != null) await profile.ClearBrowsingDataAsync(kinds);
+                if (what == "browsing") History.Clear();
+                if (what == "passwords") Vault.DeleteAll();
+                MessageBox.Show(this, "Done.", AppEnv.AppName);
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, AppEnv.AppName); }
+        }
+
+        static void OpenFolder(string path)
+        {
+            try { Directory.CreateDirectory(path); Process.Start("explorer.exe", "\"" + path + "\""); } catch { }
+        }
+
+        void ShowRuntimeMissing()
+        {
+            if (runtimeErrorShown || IsDisposed) return;
+            runtimeErrorShown = true;
+            if (MessageBox.Show(this,
+                    "Swiftlet needs the Microsoft Edge WebView2 Runtime, which is normally built into Windows 10 and 11.\n\nOpen the download page now?",
+                    AppEnv.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+            {
+                try { Process.Start("https://developer.microsoft.com/microsoft-edge/webview2/"); } catch { }
+            }
+        }
+
+        // ================================================================== session & startup
+
+        protected override async void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            BrowserTab toSelect = null;
+            if (restoreSession)
+            {
+                try
+                {
+                    if (File.Exists(SessionFile))
+                    {
+                        foreach (var raw in File.ReadAllLines(SessionFile))
+                        {
+                            bool sel = raw.StartsWith("*");
+                            string url = sel ? raw.Substring(1) : raw;
+                            if (string.IsNullOrWhiteSpace(url)) continue;
+                            var t = AddTab(url, false, -1, lazy: true);
+                            if (sel) toSelect = t;
+                        }
+                    }
+                }
+                catch { }
+            }
+            if (startUrl != null) toSelect = AddTab(NormalizeInput(startUrl) ?? AppEnv.NewTabUrl, false);
+            if (tabStrip.Tabs.Count == 0) toSelect = AddTab(AppSettings.Current.HomeUrl, false);
+            SelectTab(toSelect ?? tabStrip.Tabs[0]);
+
+            if (extensionsStarted) await RefreshExtensionsAsync();
+            if (!isPrivate && !faviconFetchStarted)
+            {
+                faviconFetchStarted = true;
+                _ = Favicons.FetchMissingAsync(Bookmarks.Links().Select(b => b.Url).ToList());
+            }
+            if (pendingRelease != null) updateBtn.Visible = true;
+
+            // once per run: daily background update check
+            var st = AppSettings.Current;
+            if (!isPrivate && !updateCheckStarted && st.AutoUpdate && !string.IsNullOrWhiteSpace(st.EffectiveUpdateRepo) &&
+                DateTime.UtcNow.Ticks - st.LastUpdateCheck > TimeSpan.TicksPerDay)
+            {
+                updateCheckStarted = true;
+                await Task.Delay(8000);
+                if (!IsDisposed) await CheckForUpdatesAsync(true);
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            // Save the session from the last normal window that closes. Private windows never save.
+            if (isPrivate || AllWindows.Any(w => w != this && !w.isPrivate && !w.IsDisposed && w.Visible)) return;
+            try
+            {
+                Directory.CreateDirectory(AppEnv.DataDir);
+                File.WriteAllLines(SessionFile, tabStrip.Tabs
+                    .Where(t => !string.IsNullOrEmpty(t.Url))
+                    .Select(t => (t == Current ? "*" : "") + t.Url));
+            }
+            catch { }
+        }
+    }
+}

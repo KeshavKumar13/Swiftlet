@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New Tab</title>
+<link rel="icon" href="logo.png">
+<meta name="color-scheme" content="light dark">
+<style>
+  :root {
+    --page: #f8fafd; --fg: #1f1f1f; --muted: #5f6368; --box: #ffffff; --box-border: #dfe1e5;
+    --tile: #eef1f5; --tile-hover: rgba(0,0,0,.06); --accent: #0b57d0; --shadow: 0 1px 6px rgba(32,33,36,.16);
+    --panel: #ffffff;
+  }
+  :root.dark {
+    --page: #1f1f1f; --fg: #e3e3e3; --muted: #9aa0a6; --box: #303134; --box-border: #5f6368;
+    --tile: #303134; --tile-hover: rgba(255,255,255,.08); --accent: #a8c7fa; --shadow: 0 1px 6px rgba(0,0,0,.5);
+    --panel: #2b2c2f;
+  }
+  body.t-sunrise { --page: linear-gradient(160deg, #ffecd2 0%, #fcb69f 100%); --fg: #3b2a20; --muted: #6b4f3f; --tile: rgba(255,255,255,.55); }
+  body.t-ocean   { --page: linear-gradient(160deg, #1c3b70 0%, #2a7ab0 55%, #6cc5d9 100%); --fg: #fff; --muted: #dbe8f5; --tile: rgba(255,255,255,.18); --tile-hover: rgba(255,255,255,.12); }
+  body.t-forest  { --page: linear-gradient(160deg, #0f2f24 0%, #2d6a4f 60%, #74c69d 100%); --fg: #fff; --muted: #d8f3dc; --tile: rgba(255,255,255,.18); --tile-hover: rgba(255,255,255,.12); }
+  body.t-night   { --page: radial-gradient(ellipse at top, #2b2d42 0%, #10111a 70%); --fg: #f1f1f6; --muted: #b5b7c9; --tile: rgba(255,255,255,.10); --tile-hover: rgba(255,255,255,.10); }
+  body.t-lavender{ --page: linear-gradient(160deg, #e0c3fc 0%, #8ec5fc 100%); --fg: #2a2140; --muted: #4f4569; --tile: rgba(255,255,255,.5); }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    background: var(--page); background-attachment: fixed; color: var(--fg);
+    display: flex; flex-direction: column; align-items: center;
+    user-select: none; transition: background .3s;
+  }
+  main { margin-top: 16vh; width: min(620px, 92vw); display: flex; flex-direction: column; align-items: center; }
+
+  .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+  .brand img { width: 56px; height: 56px; filter: drop-shadow(0 2px 6px rgba(11,87,208,.25)); }
+  .brand h1 { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-weight: 600; font-size: 44px; letter-spacing: -1px; margin: 0; }
+  .clock { color: var(--muted); font-size: 15px; margin-bottom: 26px; min-height: 20px; }
+  .clock b { color: var(--fg); font-weight: 600; }
+
+  form.search {
+    width: 100%; height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 18px;
+    background: var(--box); border: 1px solid var(--box-border); border-radius: 24px; box-shadow: var(--shadow);
+  }
+  form.search:focus-within { box-shadow: 0 1px 10px rgba(32,33,36,.28); }
+  form.search svg { width: 20px; height: 20px; fill: var(--muted); flex: none; }
+  form.search input { flex: 1; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; font-size: 16px; }
+  body[class^="t-"] form.search { color: #1f1f1f; background: rgba(255,255,255,.95); border-color: transparent; }
+  body[class^="t-"] form.search input { color: #1f1f1f; }
+  body[class^="t-"] form.search svg { fill: #5f6368; }
+  body[class^="t-"] .btn:not(.primary) { background: rgba(255,255,255,.92); color: #1f1f1f; }
+  body[class^="t-"] .panel .btn:not(.primary) { background: #eef1f5; }
+
+  .tiles { display: grid; grid-template-columns: repeat(5, 112px); gap: 4px; justify-content: center; margin-top: 34px; }
+  .tile {
+    position: relative; height: 112px; border-radius: 12px; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 10px; text-decoration: none; color: var(--fg); cursor: pointer; transition: background .15s;
+  }
+  .tile:hover { background: var(--tile-hover); }
+  .ico { width: 48px; height: 48px; border-radius: 50%; background: var(--tile); display: grid; place-items: center; overflow: hidden; }
+  .ico img { width: 24px; height: 24px; }
+  .ico .letter { width: 100%; height: 100%; display: grid; place-items: center; color: #fff; font-weight: 600; font-size: 18px; }
+  .tile span { font-size: 13px; max-width: 96px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .rm {
+    position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; border: 0; border-radius: 50%;
+    background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; opacity: 0;
+  }
+  .tile:hover .rm { opacity: 1; }
+  .rm:hover { background: var(--tile-hover); color: var(--fg); }
+  .add .ico { font-size: 26px; color: var(--muted); }
+
+  .corner { position: fixed; right: 18px; bottom: 18px; }
+  .btn {
+    border: 0; border-radius: 18px; padding: 8px 16px; font: inherit; font-size: 13px; cursor: pointer;
+    background: var(--box); color: var(--fg); box-shadow: var(--shadow);
+  }
+  .btn.primary { background: var(--accent); color: #fff; box-shadow: none; }
+  .dark .btn.primary { color: #062e6f; }
+  .panel {
+    position: fixed; right: 18px; bottom: 66px; width: 300px; padding: 18px; border-radius: 16px;
+    background: var(--panel); color: #1f1f1f; box-shadow: 0 4px 24px rgba(0,0,0,.25); display: none;
+  }
+  .dark .panel { color: #e3e3e3; }
+  .panel.open { display: block; }
+  .panel .btn { box-shadow: none; background: #eef1f5; color: #1f1f1f; }
+  .dark .panel .btn { background: #3c3d40; color: #e3e3e3; }
+  .panel h3 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .sw { width: 36px; height: 36px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+  .sw.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--panel) inset; }
+  .row { display: flex; align-items: center; justify-content: space-between; padding: 6px 0; font-size: 14px; }
+
+  dialog { border: 0; border-radius: 16px; padding: 22px; width: 360px; background: var(--panel); color: inherit; box-shadow: 0 4px 24px rgba(0,0,0,.3); }
+  dialog::backdrop { background: rgba(0,0,0,.3); }
+  dialog h3 { margin: 0 0 14px; font-weight: 600; }
+  dialog label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  dialog input { width: 100%; padding: 9px 12px; border: 1px solid var(--box-border); border-radius: 8px; font: inherit; background: transparent; color: inherit; }
+  dialog input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+  .hidden { display: none !important; }
+  .credit { position: fixed; left: 0; right: 0; bottom: 22px; text-align: center; font-size: 12.5px; color: var(--muted); letter-spacing: .2px; pointer-events: none; }
+  .credit b { color: var(--fg); font-weight: 600; }
+  .credit .heart { color: #e8445a; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">
+    <img src="logo.png" alt="" width="56" height="56">
+    <h1>Swiftlet</h1>
+  </div>
+  <div class="clock" id="clock"></div>
+
+  <form class="search" action="https://www.google.com/search" method="get" autocomplete="off">
+    <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+    <input name="q" placeholder="Search Google or type a URL" aria-label="Search">
+  </form>
+
+  <div class="tiles" id="tiles"></div>
+</main>
+
+<footer class="credit">Swiftlet &nbsp;·&nbsp; Crafted with <span class="heart">♥</span> by <b>Keshav Kumar</b></footer>
+
+<div class="corner"><button class="btn" id="customize">✎&nbsp; Customize</button></div>
+
+<div class="panel" id="panel">
+  <h3>Background</h3>
+  <div class="swatches" id="swatches"></div>
+  <div class="row"><span>Show shortcuts</span><input type="checkbox" id="optTiles"></div>
+  <div class="row"><span>Show clock and greeting</span><input type="checkbox" id="optClock"></div>
+  <div class="row"><span>Restore default shortcuts</span><button class="btn" id="reset">Reset</button></div>
+</div>
+
+<dialog id="dlg">
+  <form method="dialog" id="dlgForm">
+    <h3>Add shortcut</h3>
+    <label for="dName">Name</label><input id="dName" maxlength="40">
+    <label for="dUrl">URL</label><input id="dUrl" required placeholder="example.com">
+    <div class="actions">
+      <button class="btn" value="cancel" type="button" id="dCancel">Cancel</button>
+      <button class="btn primary" value="ok" type="submit">Done</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+(function () {
+  var DEFAULTS = [
+    { t: "YouTube", u: "https://www.youtube.com/" },
+    { t: "Gmail", u: "https://mail.google.com/" },
+    { t: "GitHub", u: "https://github.com/" },
+    { t: "Wikipedia", u: "https://www.wikipedia.org/" },
+    { t: "Drive", u: "https://drive.google.com/" }
+  ];
+  var THEMES = [
+    { id: "default", bg: "linear-gradient(135deg,#f8fafd 50%,#1f1f1f 50%)" },
+    { id: "sunrise", bg: "linear-gradient(160deg,#ffecd2,#fcb69f)" },
+    { id: "ocean", bg: "linear-gradient(160deg,#1c3b70,#6cc5d9)" },
+    { id: "forest", bg: "linear-gradient(160deg,#0f2f24,#74c69d)" },
+    { id: "night", bg: "radial-gradient(#2b2d42,#10111a)" },
+    { id: "lavender", bg: "linear-gradient(160deg,#e0c3fc,#8ec5fc)" }
+  ];
+  var MAX = 10;
+
+  function load(k, d) { try { var v = localStorage.getItem("swiftlet." + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+  function save(k, v) { try { localStorage.setItem("swiftlet." + k, JSON.stringify(v)); } catch (e) {} }
+
+  var shortcuts = load("shortcuts", DEFAULTS.slice());
+  var settings = load("settings", { theme: "default", tiles: true, clock: true });
+
+  function host(u) { try { return new URL(u).hostname; } catch (e) { return u; } }
+  function color(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return "hsl(" + h + ",55%,45%)"; }
+
+  function tile(sc, i) {
+    var a = document.createElement("a");
+    a.className = "tile"; a.href = sc.u; 
+    var ico = document.createElement("div"); ico.className = "ico";
+    var img = document.createElement("img");
+    img.src = "https://www.google.com/s2/favicons?sz=64&domain=" + encodeURIComponent(host(sc.u));
+    img.onerror = function () {
+      var l = document.createElement("div"); l.className = "letter";
+      l.style.background = color(sc.t); l.textContent = (sc.t || "?").charAt(0).toUpperCase();
+      ico.replaceChild(l, img);
+    };
+    ico.appendChild(img);
+    var span = document.createElement("span"); span.textContent = sc.t;
+    var rm = document.createElement("button"); rm.className = "rm";  rm.textContent = "×";
+    rm.onclick = function (e) { e.preventDefault(); e.stopPropagation(); shortcuts.splice(i, 1); save("shortcuts", shortcuts); render(); };
+    a.appendChild(ico); a.appendChild(span); a.appendChild(rm);
+    return a;
+  }
+
+  function render() {
+    var box = document.getElementById("tiles");
+    box.innerHTML = "";
+    shortcuts.forEach(function (sc, i) { box.appendChild(tile(sc, i)); });
+    if (shortcuts.length < MAX) {
+      var add = document.createElement("a"); add.className = "tile add"; add.href = "#";
+      add.innerHTML = '<div class="ico">+</div><span>Add shortcut</span>';
+      add.onclick = function (e) { e.preventDefault(); openDialog(); };
+      box.appendChild(add);
+    }
+    box.classList.toggle("hidden", !settings.tiles);
+    document.getElementById("clock").classList.toggle("hidden", !settings.clock);
+    document.body.className = settings.theme === "default" ? "" : "t-" + settings.theme;
+    var sw = document.getElementById("swatches"); sw.innerHTML = "";
+    THEMES.forEach(function (t) {
+      var d = document.createElement("div"); d.className = "sw" + (settings.theme === t.id ? " on" : "");
+      d.style.background = t.bg; 
+      d.onclick = function () { settings.theme = t.id; save("settings", settings); render(); };
+      sw.appendChild(d);
+    });
+    document.getElementById("optTiles").checked = settings.tiles;
+    document.getElementById("optClock").checked = settings.clock;
+  }
+
+  function tick() {
+    var d = new Date(), h = d.getHours();
+    var greet = h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : h < 21 ? "Good evening" : "Good night";
+    var time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    var date = d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+    var el = document.getElementById("clock");
+    el.innerHTML = "";
+    var b = document.createElement("b"); b.textContent = time;
+    el.appendChild(b); el.appendChild(document.createTextNode("  ·  " + greet + "  ·  " + date));
+  }
+
+  var dlg = document.getElementById("dlg");
+  function openDialog() {
+    document.getElementById("dName").value = "";
+    document.getElementById("dUrl").value = "";
+    dlg.showModal();
+    document.getElementById("dUrl").focus();
+  }
+  document.getElementById("dCancel").onclick = function () { dlg.close(); };
+  document.getElementById("dlgForm").addEventListener("submit", function () {
+    var url = document.getElementById("dUrl").value.trim();
+    if (!url) return;
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = "https://" + url;
+    var name = document.getElementById("dName").value.trim() || host(url).replace(/^www\./, "");
+    shortcuts.push({ t: name, u: url });
+    save("shortcuts", shortcuts);
+    render();
+  });
+
+  var panel = document.getElementById("panel");
+  document.getElementById("customize").onclick = function (e) { e.stopPropagation(); panel.classList.toggle("open"); };
+  panel.onclick = function (e) { e.stopPropagation(); };
+  document.addEventListener("click", function () { panel.classList.remove("open"); });
+  document.getElementById("optTiles").onchange = function () { settings.tiles = this.checked; save("settings", settings); render(); };
+  document.getElementById("optClock").onchange = function () { settings.clock = this.checked; save("settings", settings); render(); };
+  document.getElementById("reset").onclick = function () { shortcuts = DEFAULTS.slice(); save("shortcuts", shortcuts); render(); };
+
+  // Search with the engine chosen in Settings; typing a web address opens it instead.
+  var searchTemplate = "https://www.google.com/search?q={0}";
+  document.querySelector("form.search").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var q = this.q.value.trim();
+    if (!q) return;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(q)) location.href = q;
+    else if (!/\s/.test(q) && /^[^\/\s]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(q)) location.href = "https://" + q;
+    else location.href = searchTemplate.replace("{0}", encodeURIComponent(q));
+  });
+
+  // Theme: follow the browser (Swiftlet tells us), otherwise the system setting.
+  var mq = window.matchMedia("(prefers-color-scheme: dark)");
+  document.documentElement.classList.toggle("dark", mq.matches);
+  if (window.chrome && chrome.webview) {
+    chrome.webview.addEventListener("message", function (e) {
+      var m = e.data || {};
+      if (m.type !== "init") return;
+      document.documentElement.classList.toggle("dark", !!m.dark);
+      if (m.searchUrl) searchTemplate = m.searchUrl;
+      if (m.searchName) document.querySelector("form.search input").placeholder = "Search " + m.searchName + " or type a URL";
+    });
+    chrome.webview.postMessage({ cmd: "init" });
+  }
+
+  render();
+  tick();
+  setInterval(tick, 15000);
+})();
+</script>
+</body>
+</html>

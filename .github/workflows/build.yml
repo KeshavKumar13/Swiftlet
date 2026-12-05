@@ -1,0 +1,59 @@
+name: Build Swiftlet
+
+# Push to main  -> builds Swiftlet (download it from the run's "Artifacts").
+# Push a tag v* -> also publishes a GitHub Release with Swiftlet-Setup-x.y.z.exe and a portable zip.
+#                  Every installed Swiftlet checks that release and updates itself.
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Work out the version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}".TrimStart('v') }
+          else { $v = (Select-String -Path Swiftlet.csproj -Pattern '<Version>(.+)</Version>').Matches[0].Groups[1].Value }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $v"
+
+      - name: Build Swiftlet
+        run: dotnet publish Swiftlet.csproj -c Release -o publish -p:Version=${{ steps.ver.outputs.version }} -p:UpdateRepo=${{ github.repository }}
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" installer\Swiftlet.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Portable zip
+        shell: pwsh
+        run: Compress-Archive -Path publish\* -DestinationPath "installer\Output\Swiftlet-${{ steps.ver.outputs.version }}-portable.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Swiftlet-${{ steps.ver.outputs.version }}
+          path: installer/Output/*
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" (Get-ChildItem installer\Output\*).FullName --title "Swiftlet ${{ github.ref_name }}" --generate-notes

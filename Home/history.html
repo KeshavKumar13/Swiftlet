@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>History</title>
+<link rel="icon" href="logo.png">
+<style>
+  :root { --page:#f8fafd; --fg:#1f1f1f; --muted:#5f6368; --card:#fff; --border:#e3e6ea; --hover:#f1f3f4; --accent:#0b57d0; --search:#e9eef6; }
+  :root.dark { --page:#1f1f1f; --fg:#e3e3e3; --muted:#9aa0a6; --card:#2b2c2f; --border:#3c3d40; --hover:#35363a; --accent:#a8c7fa; --search:#303134; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; background: var(--page); color: var(--fg); }
+  header { position: sticky; top: 0; z-index: 2; background: var(--page); display: flex; align-items: center; gap: 24px; padding: 14px 28px; border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 22px; font-weight: 500; margin: 0; min-width: 160px; display: flex; align-items: center; gap: 12px; }
+  header h1 img { width: 30px; height: 30px; }
+  .search { flex: 1; max-width: 680px; height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 18px; border-radius: 22px; background: var(--search); }
+  .search:focus-within { background: var(--card); box-shadow: 0 1px 6px rgba(32,33,36,.2); }
+  .search svg { width: 20px; height: 20px; fill: var(--muted); flex: none; }
+  .search input { flex: 1; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; font-size: 15px; }
+  .btn { border: 1px solid var(--border); background: var(--card); color: var(--accent); border-radius: 18px; padding: 8px 16px; font: inherit; font-size: 13px; cursor: pointer; }
+  .btn:hover { background: var(--hover); }
+  main { max-width: 900px; margin: 24px auto 60px; padding: 0 20px; }
+  .day { background: var(--card); border-radius: 12px; border: 1px solid var(--border); margin-bottom: 18px; overflow: hidden; }
+  .day h2 { font-size: 14px; font-weight: 600; margin: 0; padding: 16px 20px 8px; }
+  .row { display: flex; align-items: center; gap: 14px; padding: 8px 20px; text-decoration: none; color: inherit; }
+  .row:hover { background: var(--hover); }
+  .time { width: 64px; font-size: 13px; color: var(--muted); flex: none; }
+  .row img { width: 16px; height: 16px; flex: none; }
+  .title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; }
+  .host { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; flex: none; }
+  .grow { flex: 1; display: flex; gap: 10px; min-width: 0; align-items: baseline; }
+  .rm { margin-left: auto; border: 0; background: transparent; color: var(--muted); width: 30px; height: 30px; border-radius: 50%; cursor: pointer; font-size: 18px; opacity: 0; flex: none; }
+  .row:hover .rm { opacity: 1; }
+  .rm:hover { background: var(--border); color: var(--fg); }
+  .empty { text-align: center; color: var(--muted); margin-top: 80px; font-size: 15px; }
+  .more { display: block; margin: 0 auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1><img src="logo.png" alt="">History</h1>
+  <label class="search">
+    <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+    <input id="q" placeholder="Search history" autofocus>
+  </label>
+  <button class="btn" id="clear">Clear browsing data</button>
+</header>
+<main id="list"><div class="empty">Loading…</div></main>
+
+<script>
+(function () {
+  var all = [], shown = 300;
+  var list = document.getElementById("list"), q = document.getElementById("q");
+  var host = function (u) { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return u; } };
+  var send = function (m) { if (window.chrome && chrome.webview) chrome.webview.postMessage(m); };
+
+  function dayLabel(d) {
+    var today = new Date(); today.setHours(0, 0, 0, 0);
+    var x = new Date(d); x.setHours(0, 0, 0, 0);
+    var diff = Math.round((today - x) / 86400000);
+    var date = d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    return diff === 0 ? "Today – " + date : diff === 1 ? "Yesterday – " + date : date;
+  }
+
+  function render() {
+    var term = q.value.trim().toLowerCase();
+    var items = term ? all.filter(function (e) { return (e.title + " " + e.url).toLowerCase().indexOf(term) >= 0; }) : all;
+    list.innerHTML = "";
+    if (!items.length) {
+      var em = document.createElement("div"); em.className = "empty";
+      em.textContent = term ? "No history entries match your search." : "Pages you visit will appear here.";
+      list.appendChild(em); return;
+    }
+    var group = null, last = "";
+    items.slice(0, shown).forEach(function (e) {
+      var d = new Date(e.time), key = d.toDateString();
+      if (key !== last) {
+        last = key;
+        group = document.createElement("section"); group.className = "day";
+        var h = document.createElement("h2"); h.textContent = dayLabel(d);
+        group.appendChild(h); list.appendChild(group);
+      }
+      var a = document.createElement("a"); a.className = "row"; a.href = e.url; 
+      var t = document.createElement("span"); t.className = "time";
+      t.textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      var img = document.createElement("img");
+      img.src = "https://www.google.com/s2/favicons?sz=32&domain=" + encodeURIComponent(host(e.url));
+      img.onerror = function () { img.style.visibility = "hidden"; };
+      var grow = document.createElement("span"); grow.className = "grow";
+      var ti = document.createElement("span"); ti.className = "title"; ti.textContent = e.title || e.url;
+      var ho = document.createElement("span"); ho.className = "host"; ho.textContent = host(e.url);
+      grow.appendChild(ti); grow.appendChild(ho);
+      var rm = document.createElement("button"); rm.className = "rm";  rm.textContent = "×";
+      rm.onclick = function (ev) {
+        ev.preventDefault(); ev.stopPropagation();
+        all = all.filter(function (x) { return x.time !== e.time; });
+        send({ cmd: "history.delete", times: [e.time] });
+        render();
+      };
+      a.appendChild(t); a.appendChild(img); a.appendChild(grow); a.appendChild(rm);
+      group.appendChild(a);
+    });
+    if (items.length > shown) {
+      var more = document.createElement("button"); more.className = "btn more";
+      more.textContent = "Show more (" + (items.length - shown) + " left)";
+      more.onclick = function () { shown += 500; render(); };
+      list.appendChild(more);
+    }
+  }
+
+  q.addEventListener("input", function () { shown = 300; render(); });
+  document.getElementById("clear").onclick = function () { send({ cmd: "clearData" }); };
+
+  var mq = window.matchMedia("(prefers-color-scheme: dark)");
+  document.documentElement.classList.toggle("dark", mq.matches);
+  if (window.chrome && chrome.webview) {
+    chrome.webview.addEventListener("message", function (ev) {
+      var m = ev.data || {};
+      if (m.type === "init") document.documentElement.classList.toggle("dark", !!m.dark);
+      if (m.type === "history") { all = m.items || []; render(); }
+    });
+    send({ cmd: "init" });
+    send({ cmd: "history.get" });
+  } else {
+    list.innerHTML = '<div class="empty">Open this page inside Swiftlet.</div>';
+  }
+})();
+</script>
+</body>
+</html>
