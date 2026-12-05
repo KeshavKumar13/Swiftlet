@@ -41,7 +41,7 @@ namespace Swiftlet
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(S(560), S(540));
+            ClientSize = new Size(S(560), S(580));
             if (Theme.AppIcon != null) Icon = Theme.AppIcon;
             BackColor = Theme.Toolbar;
             ForeColor = Theme.Text;
@@ -80,14 +80,14 @@ namespace Swiftlet
             htmlButton.SetBounds(S(24), S(402), S(270), S(32));
             htmlButton.Click += (s, e) => ImportHtml();
 
-            status.SetBounds(S(24), S(444), S(512), S(46));
+            status.SetBounds(S(24), S(444), S(512), S(80));
             status.ForeColor = Theme.TextMuted;
 
             Style(import, "Import", true);
-            import.SetBounds(S(336), S(494), S(96), S(34));
+            import.SetBounds(S(336), S(534), S(96), S(34));
             import.Click += (s, e) => RunImport();
             Style(close, "Close", false);
-            close.SetBounds(S(440), S(494), S(96), S(34));
+            close.SetBounds(S(440), S(534), S(96), S(34));
             close.Click += (s, e) => Close();
             AcceptButton = import;
             CancelButton = close;
@@ -144,7 +144,12 @@ namespace Swiftlet
             {
                 if (cbBookmarks.Checked)
                 {
-                    try { done.Add(Importer.Import(src) + " bookmarks"); }
+                    try
+                    {
+                        int added = Importer.Import(src), found = Importer.LastFound;
+                        done.Add(added + " new bookmark" + (added == 1 ? "" : "s") +
+                                 (found > added ? " (" + (found - added) + " were already in Swiftlet)" : ""));
+                    }
                     catch (Exception ex) { failed.Add("bookmarks (" + ex.Message + ")"); }
                 }
                 if (cbHistory.Checked)

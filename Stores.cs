@@ -637,13 +637,19 @@ namespace Swiftlet
             {
                 foreach (var prof in Directory.GetDirectories(ffProfiles))
                 {
-                    string backups = System.IO.Path.Combine(prof, "bookmarkbackups");
-                    if (!Directory.Exists(backups)) continue;
-                    var newest = new DirectoryInfo(backups).GetFiles("*.jsonlz4").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
-                    if (newest == null) continue;
+                    // the live database is current; the jsonlz4 backups can be days old
+                    string path = System.IO.Path.Combine(prof, "places.sqlite");
+                    if (!File.Exists(path))
+                    {
+                        string backups = System.IO.Path.Combine(prof, "bookmarkbackups");
+                        var newest = Directory.Exists(backups)
+                            ? new DirectoryInfo(backups).GetFiles("*.jsonlz4").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault() : null;
+                        if (newest == null) continue;
+                        path = newest.FullName;
+                    }
                     string pname = System.IO.Path.GetFileName(prof);
                     int dot = pname.IndexOf('.');
-                    detected.Add(new Source { Name = "Firefox – " + (dot >= 0 ? pname.Substring(dot + 1) : pname), Kind = "firefox", Path = newest.FullName });
+                    detected.Add(new Source { Name = "Firefox – " + (dot >= 0 ? pname.Substring(dot + 1) : pname), Kind = "firefox", Path = path });
                 }
             }
             return detected;
@@ -673,6 +679,12 @@ namespace Swiftlet
         {
             var list = new List<Bookmark>();
             string top = "Imported from " + src.Name.Split('–')[0].Trim();
+            if (src.Kind == "firefox" && src.Path.EndsWith(".sqlite", StringComparison.OrdinalIgnoreCase))
+            {
+                ReadFirefoxPlaces(src.Path, top, list);
+                LastFound = list.Count;
+                return Bookmarks.AddMany(list);
+            }
             string text;
             // the other browser may be running: open with sharing so the read doesn't fail
             using (var fs = new FileStream(src.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -700,6 +712,7 @@ namespace Swiftlet
                     WalkChromium(node, sub.Length == 0 ? top : top + "/" + sub, list);
                 }
             }
+            LastFound = list.Count;
             return Bookmarks.AddMany(list);
         }
 
@@ -717,6 +730,63 @@ namespace Swiftlet
                     if (IsWebUrl(url)) list.Add(new Bookmark { Title = Str(c, "name"), Url = url, Folder = folder });
                 }
                 else if (type == "folder") WalkChromium(c, folder + "/" + CleanName(Str(c, "name")), list);
+            }
+        }
+
+        /// <summary>How many bookmarks the last Import() found (including ones Swiftlet already had).</summary>
+        public static int LastFound;
+
+        /// <summary>Reads bookmarks straight from Firefox's places.sqlite (works while Firefox is open).</summary>
+        static void ReadFirefoxPlaces(string db, string top, List<Bookmark> list)
+        {
+            string copy = CopyDatabase(db);
+            try
+            {
+                var rows = Sqlite.Query(copy,
+                    "SELECT b.id, b.type, b.parent, b.title, b.guid, p.url FROM moz_bookmarks b " +
+                    "LEFT JOIN moz_places p ON b.fk = p.id ORDER BY b.parent, b.position");
+                var children = new Dictionary<long, List<object[]>>();
+                foreach (var r in rows)
+                {
+                    long parent = Sqlite.Long(r[2]);
+                    if (!children.TryGetValue(parent, out var l)) children[parent] = l = new List<object[]>();
+                    l.Add(r);
+                }
+                var roots = new Dictionary<string, string>
+                {
+                    ["toolbar_____"] = "", ["menu________"] = "Bookmarks menu",
+                    ["unfiled_____"] = "Other bookmarks", ["mobile______"] = "Mobile bookmarks"
+                };
+                foreach (var guid in new[] { "toolbar_____", "menu________", "unfiled_____", "mobile______" })
+                {
+                    var root = rows.FirstOrDefault(r => Sqlite.Str(r[4]) == guid);
+                    if (root == null) continue;
+                    string sub = roots[guid];
+                    WalkPlaces(children, Sqlite.Long(root[0]), sub.Length == 0 ? top : top + "/" + sub, list, 0);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(System.IO.Path.GetDirectoryName(copy), true); } catch { }
+            }
+        }
+
+        static void WalkPlaces(Dictionary<long, List<object[]>> children, long id, string folder, List<Bookmark> list, int depth)
+        {
+            if (depth > 64 || !children.TryGetValue(id, out var items)) return;
+            foreach (var r in items)
+            {
+                long type = Sqlite.Long(r[1]);
+                if (type == 1)
+                {
+                    string url = Sqlite.Str(r[5]);
+                    if (IsWebUrl(url)) list.Add(new Bookmark { Title = Sqlite.Str(r[3]), Url = url, Folder = folder });
+                }
+                else if (type == 2)
+                {
+                    string name = CleanName(Sqlite.Str(r[3]));
+                    WalkPlaces(children, Sqlite.Long(r[0]), name.Length == 0 ? folder : folder + "/" + name, list, depth + 1);
+                }
             }
         }
 
@@ -826,8 +896,9 @@ namespace Swiftlet
 
         /// <summary>Folder of the browser profile that a source belongs to.</summary>
         static string ProfileDir(Source src) =>
-            src.Kind == "firefox" ? System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(src.Path))
-                                  : System.IO.Path.GetDirectoryName(src.Path);
+            src.Kind == "firefox" && src.Path.EndsWith(".jsonlz4", StringComparison.OrdinalIgnoreCase)
+                ? System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(src.Path))
+                : System.IO.Path.GetDirectoryName(src.Path);
 
         /// <summary>Copies a (possibly locked) database and its journal files to a temp folder.</summary>
         static string CopyDatabase(string db)
@@ -856,32 +927,23 @@ namespace Swiftlet
             var list = new List<HistoryEntry>();
             try
             {
-                using (var conn = new System.Data.SQLite.SQLiteConnection("Data Source=" + copy + ";Version=3;Read Only=True;"))
+                string sql = firefox
+                    ? "SELECT url, title, last_visit_date FROM moz_places WHERE last_visit_date IS NOT NULL AND hidden = 0 ORDER BY last_visit_date DESC LIMIT 20000"
+                    : "SELECT url, title, last_visit_time FROM urls WHERE last_visit_time > 0 AND hidden = 0 ORDER BY last_visit_time DESC LIMIT 20000";
+                foreach (var r in Sqlite.Query(copy, sql))
                 {
-                    conn.Open();
-                    string sql = firefox
-                        ? "SELECT url, title, last_visit_date FROM moz_places WHERE last_visit_date IS NOT NULL AND hidden = 0 ORDER BY last_visit_date DESC LIMIT 20000"
-                        : "SELECT url, title, last_visit_time FROM urls WHERE last_visit_time > 0 AND hidden = 0 ORDER BY last_visit_time DESC LIMIT 20000";
-                    using (var cmd = new System.Data.SQLite.SQLiteCommand(sql, conn))
-                    using (var r = cmd.ExecuteReader())
-                    {
-                        while (r.Read())
-                        {
-                            string url = r.IsDBNull(0) ? null : r.GetString(0);
-                            if (!IsWebUrl(url)) continue;
-                            string title = r.IsDBNull(1) ? url : r.GetString(1);
-                            long t = r.IsDBNull(2) ? 0 : Convert.ToInt64(r.GetValue(2));
-                            // Firefox: microseconds since 1970. Chromium: microseconds since 1601.
-                            long ms = firefox ? t / 1000 : t / 1000 - 11644473600000L;
-                            if (ms <= 0) continue;
-                            list.Add(new HistoryEntry { Url = url, Title = string.IsNullOrWhiteSpace(title) ? url : title, Time = ms });
-                        }
-                    }
+                    string url = Sqlite.Str(r[0]);
+                    if (!IsWebUrl(url)) continue;
+                    string title = Sqlite.Str(r[1]);
+                    long t = Sqlite.Long(r[2]);
+                    // Firefox: microseconds since 1970. Chromium: microseconds since 1601.
+                    long ms = firefox ? t / 1000 : t / 1000 - 11644473600000L;
+                    if (ms <= 0) continue;
+                    list.Add(new HistoryEntry { Url = url, Title = string.IsNullOrWhiteSpace(title) ? url : title, Time = ms });
                 }
             }
             finally
             {
-                System.Data.SQLite.SQLiteConnection.ClearAllPools();
                 try { Directory.Delete(System.IO.Path.GetDirectoryName(copy), true); } catch { }
             }
             return History.Merge(list);
