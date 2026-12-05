@@ -779,6 +779,7 @@ namespace Swiftlet
         {
             base.Initialize(toolStrip);
             toolStrip.ShowItemToolTips = false; // no hover text on toolbars, the bookmarks bar or menus
+            if (toolStrip is ToolStripDropDown dd) PopupGuard.Watch(dd); // close when the page is clicked
         }
 
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)

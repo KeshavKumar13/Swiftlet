@@ -52,6 +52,11 @@
   .notice { display: none; margin: 12px 0 0; padding: 12px 16px; border-radius: 10px; background: rgba(11,87,208,.1); font-size: 13px; align-items: center; gap: 12px; }
   .notice.show { display: flex; }
   .status { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+  .checks { display: flex; flex-wrap: wrap; gap: 10px 22px; padding: 2px 20px 16px; font-size: 14px; }
+  .checks label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .checks input, .radio input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .path { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   code { font-family: Consolas, monospace; font-size: 12.5px; }
 </style>
 </head>
@@ -64,6 +69,7 @@
     <a href="#autofill">Passwords &amp; autofill</a>
     <a href="#bookmarks">Bookmarks</a>
     <a href="#import">Import &amp; export</a>
+    <a href="#backup">Backup &amp; restore</a>
     <a href="#privacy">Privacy</a>
     <a href="#updates">Updates</a>
     <a href="#about">About Swiftlet</a>
@@ -179,6 +185,59 @@
       <div class="notice" id="importStatus"></div>
     </section>
 
+    <section id="backup">
+      <h2>Backup &amp; restore</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Back up automatically</div>
+            <div class="sub">Keeps a copy of your data in case something goes wrong</div></div>
+          <label class="switch"><input type="checkbox" id="bkAuto"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">How often</div></div>
+          <select id="bkEvery">
+            <option value="6">Every 6 hours</option>
+            <option value="12">Every 12 hours</option>
+            <option value="24">Every day</option>
+            <option value="72">Every 3 days</option>
+            <option value="168">Every week</option>
+          </select>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Keep</div><div class="sub">Older automatic backups are deleted. Backups you make yourself are kept.</div></div>
+          <select id="bkKeep">
+            <option value="3">Last 3 backups</option>
+            <option value="5">Last 5 backups</option>
+            <option value="10">Last 10 backups</option>
+            <option value="20">Last 20 backups</option>
+            <option value="50">Last 50 backups</option>
+          </select>
+        </div>
+        <div class="item" style="border-bottom:0;padding-bottom:6px">
+          <div class="text"><div class="label">What to back up</div></div>
+        </div>
+        <div class="checks" style="border-top:0">
+          <label><input type="checkbox" data-bk="BackupBookmarks"> Bookmarks</label>
+          <label><input type="checkbox" data-bk="BackupHistory"> History</label>
+          <label><input type="checkbox" data-bk="BackupPasswords"> Passwords</label>
+          <label><input type="checkbox" data-bk="BackupSettings"> Settings</label>
+          <label><input type="checkbox" data-bk="BackupExtensions"> Extensions list</label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Backup folder</div><div class="sub path" id="bkFolder"></div></div>
+          <div class="btns"><button class="btn" id="bkChange">Change…</button><button class="btn" id="bkOpen">Open</button></div>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Last backup</div><div class="status" id="bkStatus"></div></div>
+          <div class="btns"><button class="btn" id="bkRestore">Restore…</button><button class="btn primary" id="bkNow">Back up now</button></div>
+        </div>
+        <div class="item">
+          <div class="text"><div class="sub">Passwords stay encrypted inside backups and can only be restored on this Windows account.
+            To move passwords to another PC, use <a href="#import" style="color:var(--accent)">Export passwords</a>.</div></div>
+        </div>
+      </div>
+    </section>
+
     <section id="privacy">
       <h2>Privacy</h2>
       <div class="card">
@@ -278,6 +337,26 @@
     $("engineVer").textContent = "Microsoft Edge WebView2 " + (m.engine || "");
     $("dataDir").textContent = m.dataDir || "";
     $("restart").classList.toggle("show", !!m.restartNeeded);
+    $("bkAuto").checked = s.AutoBackup;
+    $("bkEvery").value = String(s.BackupIntervalHours || 24);
+    if (!$("bkEvery").value) { var o = document.createElement("option"); o.value = s.BackupIntervalHours; o.textContent = "Every " + s.BackupIntervalHours + " hours"; $("bkEvery").appendChild(o); $("bkEvery").value = String(s.BackupIntervalHours); }
+    $("bkKeep").value = String(s.BackupKeep || 10);
+    if (!$("bkKeep").value) $("bkKeep").value = "10";
+    Array.prototype.forEach.call(document.querySelectorAll("[data-bk]"), function (c) { c.checked = !!s[c.getAttribute("data-bk")]; });
+    $("bkFolder").textContent = m.backupFolder || "";
+    showBackup(s.LastBackup, s.LastBackupStatus);
+    $("bkEvery").disabled = $("bkKeep").disabled = !s.AutoBackup;
+  }
+
+  function showBackup(last, status) {
+    var t = last ? new Date(last).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }) : "Never";
+    var next = "";
+    if (s && s.AutoBackup) {
+      var due = (last || 0) + (s.BackupIntervalHours || 24) * 3600000;
+      next = due <= Date.now() ? " · next one in a few minutes"
+        : " · next " + new Date(due).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+    }
+    $("bkStatus").textContent = t + next + (status && status.indexOf("failed") >= 0 ? " · " + status : "");
   }
 
   $("matchSite").onchange = function () { s.MatchSiteTheme = this.checked; save(); };
@@ -326,6 +405,16 @@
   $("wizard").onclick = function () { send({ cmd: "import.wizard" }); };
   $("importPw").onclick = function () { send({ cmd: "pw.import" }); };
   $("exportPw").onclick = function () { send({ cmd: "pw.export" }); };
+  $("bkAuto").onchange = function () { s.AutoBackup = this.checked; $("bkEvery").disabled = $("bkKeep").disabled = !this.checked; save(); };
+  $("bkEvery").onchange = function () { s.BackupIntervalHours = parseInt(this.value, 10); save(); };
+  $("bkKeep").onchange = function () { s.BackupKeep = parseInt(this.value, 10); save(); };
+  Array.prototype.forEach.call(document.querySelectorAll("[data-bk]"), function (c) {
+    c.onchange = function () { s[this.getAttribute("data-bk")] = this.checked; save(); };
+  });
+  $("bkChange").onclick = function () { send({ cmd: "backup.folder" }); };
+  $("bkOpen").onclick = function () { send({ cmd: "backup.open" }); };
+  $("bkNow").onclick = function () { send({ cmd: "backup.now" }); };
+  $("bkRestore").onclick = function () { send({ cmd: "backup.restore" }); };
 
   var mq = window.matchMedia("(prefers-color-scheme: dark)");
   document.documentElement.classList.toggle("dark", mq.matches);
@@ -334,6 +423,12 @@
       var m = ev.data || {};
       if (m.type === "init" && m.settings) fill(m);
       if (m.type === "update") $("updStatus").textContent = m.status || "";
+      if (m.type === "backup.status") {
+        $("bkNow").disabled = m.status === "Backing up…";
+        if (m.last) s.LastBackup = m.last;
+        $("bkStatus").textContent = m.status || "";
+        if (m.last) setTimeout(function () { showBackup(s.LastBackup, ""); }, 4000);
+      }
       if (m.type === "import.sources") renderSources(m.items || []);
       if (m.type === "import.done") { var n = $("importStatus"); n.textContent = m.status || ""; n.classList.add("show"); }
     });

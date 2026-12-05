@@ -64,6 +64,18 @@ namespace Swiftlet
             if (data.Never == null) data.Never = new List<string>();
         }
 
+        /// <summary>True if a vault file (e.g. from a backup) can be opened by this Windows account.</summary>
+        public static bool CanDecrypt(byte[] vaultFile)
+        {
+            try
+            {
+                var plain = ProtectedData.Unprotect(vaultFile, entropy, DataProtectionScope.CurrentUser);
+                Array.Clear(plain, 0, plain.Length);
+                return true;
+            }
+            catch { return false; }
+        }
+
         public static void Save()
         {
             try

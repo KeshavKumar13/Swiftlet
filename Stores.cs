@@ -32,6 +32,19 @@ namespace Swiftlet
         public bool AutoUpdate { get; set; } = true;
         public long LastUpdateCheck { get; set; }
 
+        // backups
+        public bool AutoBackup { get; set; } = true;
+        public int BackupIntervalHours { get; set; } = 24;
+        public int BackupKeep { get; set; } = 10;              // automatic backups kept
+        public string BackupFolder { get; set; } = "";         // empty = <data>\Backups
+        public bool BackupBookmarks { get; set; } = true;
+        public bool BackupHistory { get; set; } = true;
+        public bool BackupPasswords { get; set; } = true;
+        public bool BackupSettings { get; set; } = true;
+        public bool BackupExtensions { get; set; } = true;
+        public long LastBackup { get; set; }
+        public string LastBackupStatus { get; set; } = "";
+
         static readonly string File_ = Path.Combine(AppEnv.DataDir, "settings.json");
         public static AppSettings Current = Load();
         public static event Action Changed;

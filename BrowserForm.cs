@@ -270,7 +270,7 @@ namespace Swiftlet
         int dropMarkX = -1;
         Bookmark dropInto, dropBefore;
         BookmarkPopup folderPopup;
-        Bookmark popupClosedFolder;
+        string popupClosedKey;
         DateTime popupClosedAt;
 
         void BuildBookmarkBar()
@@ -284,6 +284,7 @@ namespace Swiftlet
             bookmarkBar.ShowItemToolTips = false;
             bookmarkBar.Font = new Font("Segoe UI", 9f);
             bookmarkBar.AllowDrop = true;
+            bookmarkBar.SizeChanged += (s, e) => FitBookmarkBar();
 
             bookmarkBar.MouseDown += (s, e) =>
             {
@@ -483,7 +484,67 @@ namespace Swiftlet
                 else if (e.Button == MouseButtons.Right) ShowNodeMenu(Bookmarks.Root, Cursor.Position);
             };
             bookmarkBar.Items.Add(allBookmarksBtn);
+
+            // "»" lists the bookmarks that don't fit on the bar, like Chrome
+            overflowBtn = new ToolStripButton("»")
+            {
+                Alignment = ToolStripItemAlignment.Right,
+                DisplayStyle = ToolStripItemDisplayStyle.Text,
+                Font = new Font("Segoe UI", 11f),
+                AutoToolTip = false,
+                Padding = new Padding(S(6), 0, S(6), 0),
+                Margin = new Padding(S(2), S(1), S(2), S(1)),
+                Available = false
+            };
+            overflowBtn.MouseUp += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Left || overflowNodes.Count == 0) return;
+                var more = new Bookmark { Id = null, Title = "More bookmarks", Children = overflowNodes.ToList() };
+                ShowFolderPopup(more, bookmarkBar.RectangleToScreen(overflowBtn.Bounds), "overflow");
+            };
+            bookmarkBar.Items.Add(overflowBtn);
             bookmarkBar.ResumeLayout();
+            FitBookmarkBar();
+        }
+
+        ToolStripButton overflowBtn;
+        List<Bookmark> overflowNodes = new List<Bookmark>();
+        bool fitting;
+
+        /// <summary>Shows as many bookmarks as fit; the rest go behind the "»" button.</summary>
+        void FitBookmarkBar()
+        {
+            if (fitting || overflowBtn == null || overflowBtn.IsDisposed) return;
+            fitting = true;
+            try
+            {
+                Func<ToolStripItem, int> width = i => i.GetPreferredSize(Size.Empty).Width + i.Margin.Horizontal;
+                var links = bookmarkBar.Items.Cast<ToolStripItem>().Where(i => i.Tag is Bookmark).ToList();
+                int avail = bookmarkBar.DisplayRectangle.Width - S(4);
+                int allW = allBookmarksBtn != null && allBookmarksBtn.Available ? width(allBookmarksBtn) : 0;
+                int total = links.Sum(width);
+                overflowNodes = new List<Bookmark>();
+                bookmarkBar.SuspendLayout();
+                if (total + allW <= avail)
+                {
+                    foreach (var i in links) i.Available = true;
+                    overflowBtn.Available = false;
+                }
+                else
+                {
+                    int budget = avail - allW - width(overflowBtn), used = 0;
+                    bool full = false;
+                    foreach (var i in links)
+                    {
+                        int w = width(i);
+                        if (!full && used + w <= budget) { i.Available = true; used += w; }
+                        else { full = true; i.Available = false; overflowNodes.Add((Bookmark)i.Tag); }
+                    }
+                    overflowBtn.Available = overflowNodes.Count > 0;
+                }
+                bookmarkBar.ResumeLayout();
+            }
+            finally { fitting = false; }
         }
 
         ToolStripButton MakeBarItem(Bookmark n)
@@ -518,22 +579,28 @@ namespace Swiftlet
             return item;
         }
 
-        void ShowFolderPopup(Bookmark folder, Rectangle anchor)
+        void ShowFolderPopup(Bookmark folder, Rectangle anchor, string key = null)
         {
+            key = key ?? folder.Id ?? "root";
             if (folderPopup != null && !folderPopup.IsDisposed) folderPopup.CloseAll();
-            // clicking the same folder again closes it (its popup just closed because the click took focus)
-            if (popupClosedFolder == folder && (DateTime.Now - popupClosedAt).TotalMilliseconds < 300) { popupClosedFolder = null; return; }
+            // clicking the same button again just closes it (the press already closed the popup)
+            if (popupClosedKey == key && (DateTime.Now - popupClosedAt).TotalMilliseconds < 1500) { popupClosedKey = null; return; }
+            popupClosedKey = null;
             var p = new BookmarkPopup(folder);
             p.OpenLink += (b, tab) => OpenBookmark(b, tab);
             p.ContextRequested += (b, pt) => ShowNodeMenu(b, pt, p);
             p.FormClosed += (s, e) =>
             {
                 if (folderPopup == p) folderPopup = null;
-                popupClosedFolder = folder;
-                popupClosedAt = DateTime.Now;
+                if (PopupGuard.MouseIsDown && anchor.Contains(Cursor.Position))
+                {
+                    popupClosedKey = key;
+                    popupClosedAt = DateTime.Now;
+                }
             };
             folderPopup = p;
             p.ShowAt(this, anchor, false);
+            PopupGuard.Watch(p);
         }
 
         void OpenAll(Bookmark folder, bool privateWindow)
@@ -740,6 +807,8 @@ namespace Swiftlet
             {
                 extensionsStarted = true;
                 try { await extensions.InitAsync(tab.View.CoreWebView2, LiveProfile); } catch { }
+                await RefreshAllExtensionsAsync();
+                try { await Backup.ReinstallExtensionsAsync(extensions); } catch { }
                 await RefreshAllExtensionsAsync();
             }
 
@@ -1444,7 +1513,8 @@ namespace Swiftlet
                 dataDir = AppEnv.DataDir,
                 defaultRepo = AppEnv.DefaultUpdateRepo,
                 installed = Updater.IsInstalled,
-                restartNeeded = AppEnv.WantForceDark != AppEnv.ForceDarkActive
+                restartNeeded = AppEnv.WantForceDark != AppEnv.ForceDarkActive,
+                backupFolder = Backup.Folder
             });
         }
 
@@ -1496,6 +1566,26 @@ namespace Swiftlet
                 case "openData":
                     OpenFolder(AppEnv.DataDir);
                     break;
+                case "backup.now":
+                    Post(core, new { type = "backup.status", status = "Backing up…" });
+                    Post(core, new { type = "backup.status", status = await Backup.RunAsync("manual"), last = AppSettings.Current.LastBackup });
+                    break;
+                case "backup.open":
+                    try { Directory.CreateDirectory(Backup.Folder); OpenFolder(Backup.Folder); } catch { }
+                    break;
+                case "backup.folder":
+                    using (var dlg = new FolderBrowserDialog { Description = "Where should Swiftlet keep its backups?", SelectedPath = Backup.Folder, ShowNewFolderButton = true })
+                    {
+                        if (dlg.ShowDialog(this) == DialogResult.OK)
+                        {
+                            AppSettings.Current.BackupFolder = string.Equals(dlg.SelectedPath, Backup.DefaultFolder, StringComparison.OrdinalIgnoreCase) ? "" : dlg.SelectedPath;
+                            AppSettings.Save();
+                        }
+                    }
+                    break;
+                case "backup.restore":
+                    RestoreFromBackup(core);
+                    break;
                 case "import.list":
                     var sources = Importer.Detect();
                     Post(core, new { type = "import.sources", items = sources.Select((x, i) => new { id = i, name = x.Name }).ToList() });
@@ -1528,6 +1618,47 @@ namespace Swiftlet
             }
         }
 
+        void RestoreFromBackup(CoreWebView2 page)
+        {
+            string file;
+            using (var dlg = new OpenFileDialog
+            {
+                Filter = "Swiftlet backup (*.zip)|*.zip", Title = "Restore from backup",
+                InitialDirectory = Directory.Exists(Backup.Folder) ? Backup.Folder : AppEnv.DataDir
+            })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                file = dlg.FileName;
+            }
+            Backup.Info info;
+            try { info = Backup.ReadInfo(file); }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Couldn't open that backup.\n\n" + ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (info.Items.Count == 0) { MessageBox.Show(this, "That backup is empty.", AppEnv.AppName); return; }
+            List<string> chosen;
+            using (var d = new RestoreDialog(info, !info.Items.Contains("passwords") || Backup.PasswordsReadable(file)))
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                chosen = d.Chosen;
+            }
+            if (chosen.Count == 0) return;
+            try
+            {
+                History.Flush();
+                Backup.Create(Backup.AllItems, "before-restore");
+                Backup.StageRestore(file, chosen);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Couldn't restore.\n\n" + ex.Message, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            Updater.Restart();
+        }
+
         static void SaveSettingsFromPage(object raw)
         {
             try
@@ -1535,6 +1666,10 @@ namespace Swiftlet
                 var incoming = new JavaScriptSerializer().ConvertToType<AppSettings>(raw);
                 if (incoming == null) return;
                 incoming.LastUpdateCheck = AppSettings.Current.LastUpdateCheck;
+                incoming.LastBackup = AppSettings.Current.LastBackup;
+                incoming.LastBackupStatus = AppSettings.Current.LastBackupStatus;
+                if (incoming.BackupIntervalHours < 1) incoming.BackupIntervalHours = 24;
+                if (incoming.BackupKeep < 1) incoming.BackupKeep = 10;
                 AppSettings.Current = incoming;
                 Theme.Apply(incoming.Theme);
                 AppSettings.Save(); // raises Changed -> every window re-applies

@@ -25,6 +25,7 @@ namespace Swiftlet
             if (!first && SendToRunningInstance(args)) return;
 
             AppEnv.MigrateOldData(); // before anything reads settings or bookmarks
+            Backup.ApplyPendingRestore(); // a restore chosen in Settings is put in place now
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -92,6 +93,7 @@ namespace Swiftlet
             };
             if (importOnly) ImportWizard.ShowSingle();
             else Show(new BrowserForm(startUrl, isPrivate: false, restoreSession: true));
+            Backup.Start();
             startListener?.Invoke(SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext());
         }
 

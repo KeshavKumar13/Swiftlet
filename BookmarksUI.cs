@@ -296,3 +296,81 @@ namespace Swiftlet
         }
     }
 }
+
+namespace Swiftlet
+{
+    /// <summary>
+    /// Closes menus and bookmark popups when you click anywhere outside them, including on a web page.
+    /// WinForms can't see clicks on the page (WebView2 draws it from another process), so menus used to stay open.
+    /// </summary>
+    static class PopupGuard
+    {
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+
+        static readonly HashSet<ToolStripDropDown> menus = new HashSet<ToolStripDropDown>();
+        static readonly HashSet<ToolStripDropDown> watched = new HashSet<ToolStripDropDown>();
+        static readonly List<BookmarkPopup> popups = new List<BookmarkPopup>();
+        static Timer timer;
+        static bool wasDown;
+
+        /// <summary>Called for every menu as it gets its renderer.</summary>
+        public static void Watch(ToolStripDropDown dd)
+        {
+            if (dd == null || !watched.Add(dd)) return;
+            dd.Opened += (s, e) => { menus.Add(dd); Start(); };
+            dd.Closed += (s, e) => menus.Remove(dd);
+            dd.Disposed += (s, e) => { menus.Remove(dd); watched.Remove(dd); };
+        }
+
+        public static void Watch(BookmarkPopup p)
+        {
+            popups.Add(p);
+            p.FormClosed += (s, e) => popups.Remove(p);
+            Start();
+        }
+
+        static void Start()
+        {
+            if (timer == null)
+            {
+                timer = new Timer { Interval = 25 };
+                timer.Tick += Tick;
+            }
+            wasDown = AnyButtonDown();
+            timer.Start();
+        }
+
+        public static bool MouseIsDown => AnyButtonDown();
+
+        static bool AnyButtonDown() =>
+            (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0 || (GetAsyncKeyState(0x04) & 0x8000) != 0;
+
+        static void Tick(object sender, EventArgs e)
+        {
+            if (menus.Count == 0 && popups.Count == 0) { timer.Stop(); return; }
+            bool down = AnyButtonDown();
+            bool pressed = down && !wasDown;
+            wasDown = down;
+            if (!pressed) return;
+
+            var pt = Cursor.Position;
+            Control hit = null;
+            try { hit = Control.FromChildHandle(WindowFromPoint(pt)); } catch { }
+            Control top = hit?.TopLevelControl ?? hit;
+            bool onPage = false;
+            for (var c = hit; c != null; c = c.Parent)
+                if (c is Microsoft.Web.WebView2.WinForms.WebView2) { onPage = true; break; }
+
+            // menus: our own windows already close them; only the page (or another app) needs help
+            if (onPage || hit == null)
+                foreach (var m in menus.ToList())
+                    if (m.Visible && !(top is ToolStripDropDown && top == m)) m.Close(ToolStripDropDownCloseReason.AppClicked);
+
+            // bookmark popups: close on any click that isn't on a popup or on a menu opened from one
+            if (!(top is BookmarkPopup) && !(top is ToolStripDropDown))
+                foreach (var p in popups.ToList())
+                    if (!p.IsDisposed) p.CloseAll();
+        }
+    }
+}
