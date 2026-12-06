@@ -405,6 +405,19 @@ namespace Swiftlet
                 ?? (dd as ContextMenuStrip)?.SourceControl?.FindForm() ?? Form.ActiveForm;
         }
 
+        class Area { public Func<Rectangle> Bounds, Anchor; public Func<bool> IsOpen; public Action Close; }
+        static readonly List<Area> areas = new List<Area>();
+
+        /// <summary>
+        /// Any other popup (downloads panel, zoom bubble, the engine's own download panel): closed by a press outside
+        /// its bounds, except on the button that opened it (which toggles it itself).
+        /// </summary>
+        public static void WatchArea(Func<Rectangle> bounds, Func<bool> isOpen, Action close, Func<Rectangle> anchor = null)
+        {
+            areas.Add(new Area { Bounds = bounds, IsOpen = isOpen, Close = close, Anchor = anchor });
+            Start();
+        }
+
         public static void Watch(BookmarkPopup p)
         {
             popups.Add(p);
@@ -430,7 +443,8 @@ namespace Swiftlet
 
         static void Tick(object sender, EventArgs e)
         {
-            if (menus.Count == 0 && popups.Count == 0) { timer.Stop(); return; }
+            areas.RemoveAll(a => { try { return !a.IsOpen(); } catch { return true; } });
+            if (menus.Count == 0 && popups.Count == 0 && areas.Count == 0) { timer.Stop(); return; }
             // Swiftlet lost focus (Alt+Tab, Start menu, another app): close open menus
             if (Form.ActiveForm == null)
                 foreach (var m in menus.ToList()) if (m.Visible) m.Close();
@@ -456,6 +470,16 @@ namespace Swiftlet
                     if (onButton) { m.BeginInvoke((Action)(() => { if (m.Visible && (DateTime.Now - OpenedAt(m)).TotalMilliseconds > 250) m.Close(); })); continue; }
                     m.Close();
                 }
+
+            foreach (var a in areas.ToList())
+            {
+                try
+                {
+                    if (a.Bounds().Contains(pt) || (a.Anchor != null && a.Anchor().Contains(pt))) continue;
+                    a.Close();
+                }
+                catch { }
+            }
 
             // bookmark popups: close on any click that isn't on a popup or on a menu opened from one
             if (!(top is BookmarkPopup) && !(top is ToolStripDropDown))

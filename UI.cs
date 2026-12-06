@@ -586,9 +586,16 @@ namespace Swiftlet
 
         bool ShowClose(int i) => TabRect(i).Width >= S(92) || Tabs[i] == Selected;
 
+        bool NewHit(Point p) { var r = NewRect(); return p.X >= r.Left - S(2) && p.X < r.Right + S(2) && p.Y >= 0 && p.Y < Height; }
+
+        /// <summary>The tab under a point. The space above a tab counts too (like Chrome), so a click at the very top still picks it.</summary>
         int HitTab(Point p)
         {
-            for (int i = 0; i < Tabs.Count; i++) if (TabRect(i).Contains(p)) return i;
+            for (int i = 0; i < Tabs.Count; i++)
+            {
+                var r = TabRect(i);
+                if (p.X >= r.Left && p.X < r.Right && p.Y >= 0 && p.Y < Height) return i;
+            }
             return -1;
         }
 
@@ -612,7 +619,7 @@ namespace Swiftlet
                 long lp = m.LParam.ToInt64();
                 var p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
                 bool topEdge = !IsMaximized && p.Y < S(5);
-                bool onSomething = HitTab(p) >= 0 || NewRect().Contains(p) || HitCaption(p) >= 0;
+                bool onSomething = HitTab(p) >= 0 || NewHit(p) || HitCaption(p) >= 0;
                 // Empty space and the top resize edge belong to the window: drag, double-click, snap, resize.
                 if (topEdge || !onSomething) m.Result = (IntPtr)HTTRANSPARENT;
             }
@@ -781,7 +788,7 @@ namespace Swiftlet
             }
             int h = HitTab(e.Location);
             bool hc = h >= 0 && ShowClose(h) && CloseRect(TabRect(h)).Contains(e.Location);
-            bool hn = NewRect().Contains(e.Location);
+            bool hn = NewHit(e.Location);
             int hcap = HitCaption(e.Location);
             if (h != hover || hc != hoverClose || hn != hoverNew || hcap != hoverCaption)
             {
@@ -850,7 +857,7 @@ namespace Swiftlet
                 {
                     var t = Tabs[h]; hover = -1; TabCloseClicked?.Invoke(t);
                 }
-                else if (NewRect().Contains(e.Location)) NewTabClicked?.Invoke();
+                else if (NewHit(e.Location)) NewTabClicked?.Invoke();
             }
             else if (e.Button == MouseButtons.Middle && h >= 0)
             {
@@ -932,6 +939,15 @@ namespace Swiftlet
         bool showStar, starred;
 
         public event EventHandler StarClicked;
+        public event EventHandler ZoomClicked;
+
+        string zoomText;
+        bool zoomHover;
+        readonly Font zoomFont = new Font("Segoe UI", 8.5f);
+        /// <summary>"90%" when the page is zoomed (shown like Chrome, left of the star); null at 100%.</summary>
+        public string ZoomText { get => zoomText; set { if (zoomText != value) { zoomText = value; PerformLayout(); Invalidate(); } } }
+        public Rectangle ZoomRect => zoomText == null ? Rectangle.Empty
+            : new Rectangle((showStar ? StarRect.Left : Width - S(8)) - S(62), (Height - S(26)) / 2, S(58), S(26));
 
         /// <summary>Icon shown at the left: search, padlock or info.</summary>
         public string Glyph { get => glyph; set { if (glyph != value) { glyph = value; Invalidate(); } } }
@@ -990,7 +1006,7 @@ namespace Swiftlet
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            starHover = false;
+            starHover = zoomHover = false;
             SetHover(ClientRectangle.Contains(PointToClient(MousePosition)));
             Invalidate();
         }
@@ -999,15 +1015,16 @@ namespace Swiftlet
         {
             base.OnMouseMove(e);
             bool h = showStar && StarRect.Contains(e.Location);
-            Cursor = h ? Cursors.Default : Cursors.IBeam;
-            if (h != starHover) { starHover = h; Invalidate(); }
+            bool z = zoomText != null && ZoomRect.Contains(e.Location);
+            Cursor = h || z ? Cursors.Default : Cursors.IBeam;
+            if (h != starHover || z != zoomHover) { starHover = h; zoomHover = z; Invalidate(); }
         }
 
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e);
             int h = Box.PreferredHeight;
-            int right = showStar ? S(44) : S(16);
+            int right = (showStar ? S(44) : S(16)) + (zoomText != null ? S(64) : 0);
             Box.SetBounds(S(40), (Height - h) / 2, Math.Max(10, Width - S(40) - right), h);
         }
 
@@ -1015,6 +1032,7 @@ namespace Swiftlet
         {
             base.OnMouseDown(e);
             if (showStar && StarRect.Contains(e.Location)) { StarClicked?.Invoke(this, EventArgs.Empty); return; }
+            if (zoomText != null && ZoomRect.Contains(e.Location)) { ZoomClicked?.Invoke(this, EventArgs.Empty); return; }
             Box.Focus();
         }
 
@@ -1037,6 +1055,15 @@ namespace Swiftlet
             else
                 TextRenderer.DrawText(g, glyph, iconFont, ir, Theme.TextMuted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            if (zoomText != null)
+            {
+                var zr = ZoomRect;
+                Theme.Fill(g, zoomHover ? Theme.Pressed : Theme.Hover, zr, zr.Height / 2f);
+                var gr = new Rectangle(zr.Left + S(6), zr.Top, S(16), zr.Height);
+                TextRenderer.DrawText(g, "\uE71E", iconFont, gr, Theme.TextMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                TextRenderer.DrawText(g, zoomText, zoomFont, new Rectangle(gr.Right, zr.Top, zr.Right - gr.Right - S(4), zr.Height), Theme.Text,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
             if (showStar)
             {
                 var sr = StarRect;

@@ -190,6 +190,7 @@ namespace Swiftlet
             }));
             address.LostFocus += (s, e) => UpdateChrome();
             navBar.Address.StarClicked += (s, e) => ToggleBookmark();
+            navBar.Address.ZoomClicked += (s, e) => ShowZoomBubble();
             navBar.Address.Logo = Theme.Logo(S(18));
 
             storeBtn = AccentButton("Add to Swiftlet", S(124), "Install this extension in Swiftlet");
@@ -286,7 +287,52 @@ namespace Swiftlet
             var owner = downloadsBtn.Owner;
             ParkFocus();
             f.ShowUnder(this, owner.RectangleToScreen(downloadsBtn.Bounds));
+            PopupGuard.WatchArea(() => f.Bounds, () => !f.IsDisposed && f.Visible, () => f.Close(),
+                () => downloadsBtn.Owner.RectangleToScreen(downloadsBtn.Bounds));
             Sounds.Pop();
+        }
+
+        // ================================================================== zoom
+
+        ZoomBubble zoomBubble;
+        static readonly double[] ZoomSteps = { 0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0 };
+
+        void UpdateZoomBadge()
+        {
+            var v = Current?.View;
+            double z = v != null && Current.Ready ? v.ZoomFactor : 1.0;
+            navBar.Address.ZoomText = Math.Abs(z - 1.0) < 0.005 ? null : (int)Math.Round(z * 100) + "%";
+            zoomBubble?.SetPercent((int)Math.Round(z * 100));
+        }
+
+        void StepZoom(int dir)
+        {
+            var v = Current?.View;
+            if (v == null || !Current.Ready) return;
+            double z = v.ZoomFactor;
+            double next = dir == 0 ? 1.0 : dir > 0 ? ZoomSteps.FirstOrDefault(x => x > z + 0.005) : ZoomSteps.LastOrDefault(x => x < z - 0.005);
+            if (next > 0) v.ZoomFactor = next;
+        }
+
+        void ShowZoomBubble()
+        {
+            if (IsDisposed || !Visible || WindowState == FormWindowState.Minimized) return;
+            if (zoomBubble == null || zoomBubble.IsDisposed)
+            {
+                var b = zoomBubble = new ZoomBubble();
+                b.ZoomIn += () => StepZoom(1);
+                b.ZoomOut += () => StepZoom(-1);
+                b.Reset += () => StepZoom(0);
+                b.FormClosed += (s, e) => { if (zoomBubble == b) zoomBubble = null; };
+                var addr = navBar.Address;
+                var anchor = addr.RectangleToScreen(addr.ZoomRect.IsEmpty ? new Rectangle(addr.Width - S(40), 0, S(40), addr.Height) : addr.ZoomRect);
+                b.Location = new Point(Math.Max(Left, anchor.Right - b.Width), anchor.Bottom + S(8));
+                b.Show(this);
+                PopupGuard.WatchArea(() => b.Bounds, () => !b.IsDisposed && b.Visible, () => b.Close(),
+                    () => { var a = navBar.Address; return a.RectangleToScreen(a.ZoomRect); });
+            }
+            UpdateZoomBadge();
+            zoomBubble?.Poke();
         }
 
         static bool vtHooked;
@@ -373,9 +419,15 @@ namespace Swiftlet
             bm.DropDownItems.Add(new ToolStripMenuItem("…")); // filled when opened
             bm.DropDownOpening += (s, e) => BuildBookmarksMenu(bm.DropDownItems);
             m.Add(bm);
-            m.Add(Item("History", "Ctrl+H", (s, e) => OpenSingleton(AppEnv.HistoryUrl)));
+            var hist = Item("History", null, null);
+            hist.DropDownItems.Add(new ToolStripMenuItem("…")); // filled when opened
+            hist.DropDownOpening += (s, e) => BuildHistoryMenu(hist.DropDownItems);
+            m.Add(hist);
             m.Add(Item("Passwords", null, (s, e) => OpenSingleton(AppEnv.PasswordsUrl)));
-            m.Add(Item("Downloads", "Ctrl+J", (s, e) => OpenSingleton(AppEnv.DownloadsUrl)));
+            var dls = Item("Downloads", null, null);
+            dls.DropDownItems.Add(new ToolStripMenuItem("…"));
+            dls.DropDownOpening += (s, e) => BuildDownloadsMenu(dls.DropDownItems);
+            m.Add(dls);
             m.Add(Item("Reopen closed tab", "Ctrl+Shift+T", (s, e) => ReopenClosedTab()));
             var reopenWin = Item("Reopen closed window", null, (s, e) => ReopenClosedWindow());
             var restoreSess = Item("Restore previous session", null, (s, e) => RestoreLastSession());
@@ -388,6 +440,9 @@ namespace Swiftlet
             };
             m.Add(new ToolStripSeparator());
             m.Add(Item("Find on page…", "Ctrl+F", (s, e) => ShowFind()));
+            m.Add(Item("Zoom in", "Ctrl++", (s, e) => StepZoom(1)));
+            m.Add(Item("Zoom out", "Ctrl+−", (s, e) => StepZoom(-1)));
+            m.Add(Item("Reset zoom", "Ctrl+0", (s, e) => StepZoom(0)));
             m.Add(Item("Print…", "Ctrl+P", (s, e) => Current?.Core?.ShowPrintUI(CoreWebView2PrintDialogKind.Browser)));
             m.Add(Item("Full screen", "F11", (s, e) => SetFullscreen(!fullscreen)));
             m.Add(new ToolStripSeparator());
@@ -399,6 +454,77 @@ namespace Swiftlet
             m.Add(Item("Settings", null, (s, e) => OpenSingleton(AppEnv.SettingsUrl)));
             m.Add(Item("Check for updates", null, async (s, e) => await CheckForUpdatesAsync(false)));
             m.Add(Item("About Swiftlet", null, (s, e) => OpenSingleton(AppEnv.SettingsUrl + "#about")));
+        }
+
+        static string Short(string s, int max) => string.IsNullOrEmpty(s) ? "" : s.Length <= max ? s : s.Substring(0, max - 1).TrimEnd() + "…";
+
+        /// <summary>⋯ → History: recently closed tabs and recently visited pages, then the full History page.</summary>
+        void BuildHistoryMenu(ToolStripItemCollection items)
+        {
+            items.Clear();
+            items.Add(Item("Show full history", "Ctrl+H", (s, e) => OpenSingleton(AppEnv.HistoryUrl)));
+            if (closedTabs.Count > 0 || closedWindows.Count > 0)
+            {
+                items.Add(new ToolStripSeparator());
+                items.Add(new ToolStripMenuItem("Recently closed") { Enabled = false });
+                if (closedWindows.Count > 0)
+                    items.Add(Item("Window (" + closedWindows.Peek().Count + " tab" + (closedWindows.Peek().Count == 1 ? "" : "s") + ")", null, (s, e) => ReopenClosedWindow()));
+                foreach (var url in closedTabs.Take(5).ToList())
+                {
+                    string u = url;
+                    var it = Item(Short(TitleFromUrl(u), 48), null, (s, e) => AddTab(u, true));
+                    it.Image = Favicons.Get(u);
+                    items.Add(it);
+                }
+            }
+            if (!isPrivate)
+            {
+                var recent = new List<HistoryEntry>();
+                var seen = new HashSet<string>();
+                var all = History.All;
+                for (int i = all.Count - 1; i >= 0 && recent.Count < 12; i--)
+                    if (seen.Add(all[i].Url)) recent.Add(all[i]);
+                if (recent.Count > 0)
+                {
+                    items.Add(new ToolStripSeparator());
+                    items.Add(new ToolStripMenuItem("Recently visited") { Enabled = false });
+                    foreach (var h in recent)
+                    {
+                        string u = h.Url;
+                        var it = Item(Short(string.IsNullOrWhiteSpace(h.Title) ? u : h.Title, 48), null, (s, e) => Navigate(u));
+                        it.Image = Favicons.Get(u);
+                        it.MouseUp += (s, e) => { if (e.Button == MouseButtons.Middle) { PopupGuard.CloseMenu(mainMenuBtn.DropDown); AddTab(u, false); } };
+                        items.Add(it);
+                    }
+                }
+            }
+        }
+
+        /// <summary>⋯ → Downloads: the latest files (click to open), then the full Downloads page.</summary>
+        void BuildDownloadsMenu(ToolStripItemCollection items)
+        {
+            items.Clear();
+            items.Add(Item("Show all downloads", "Ctrl+J", (s, e) => OpenSingleton(AppEnv.DownloadsUrl)));
+            items.Add(Item("Open downloads folder", null, (s, e) => { try { Directory.CreateDirectory(Downloads.Folder); OpenFolder(Downloads.Folder); } catch { } }));
+            var recent = Downloads.Items.Where(x => isPrivate || !x.Private).Take(10).ToList();
+            items.Add(new ToolStripSeparator());
+            if (recent.Count == 0) { items.Add(new ToolStripMenuItem("No downloads yet") { Enabled = false }); return; }
+            items.Add(new ToolStripMenuItem("Recent downloads") { Enabled = false });
+            foreach (var d in recent)
+            {
+                var dl = d;
+                string state = dl.State == "progress" ? (dl.Total > 0 ? (dl.Received * 100 / dl.Total) + "%" : "Downloading")
+                    : dl.State == "paused" ? "Paused" : dl.State == "failed" ? "Failed" : dl.State == "cancelled" ? "Cancelled"
+                    : dl.FileExists ? Downloads.Size(dl.Total) : "Deleted";
+                var it = Item(Short(dl.Name, 40), state, (s, e) =>
+                {
+                    if (dl.FileExists) Downloads.Open(dl);
+                    else OpenSingleton(AppEnv.DownloadsUrl);
+                });
+                it.Enabled = true;
+                if (!dl.FileExists && dl.State == "done") it.ForeColor = Theme.TextFaint;
+                items.Add(it);
+            }
         }
 
         void BuildBookmarksMenu(ToolStripItemCollection items)
@@ -1022,6 +1148,31 @@ namespace Swiftlet
         void HookTab(BrowserTab tab)
         {
             var core = tab.View.CoreWebView2;
+            tab.View.ZoomFactorChanged += (s, e) =>
+            {
+                if (tab != Current) return;
+                UpdateZoomBadge();
+                ShowZoomBubble(); // Ctrl+wheel, Ctrl+plus/minus, or the bubble's buttons
+            };
+            // the engine's own download panel (shown for programs, where SmartScreen asks "Keep?")
+            try
+            {
+                core.DefaultDownloadDialogCornerAlignment = CoreWebView2DefaultDownloadDialogCornerAlignment.TopRight;
+                core.DefaultDownloadDialogMargin = new Point(S(8), S(4));
+                core.IsDefaultDownloadDialogOpenChanged += (s, e) =>
+                {
+                    if (!core.IsDefaultDownloadDialogOpen) return;
+                    // it opens by itself when a program starts downloading: Swiftlet's panel shows that instead.
+                    // Keep it only when Swiftlet opened it on purpose (SmartScreen is waiting for "Keep").
+                    if ((DateTime.Now - Downloads.ConfirmAt).TotalSeconds > 3) { BeginInvoke((Action)(() => { try { core.CloseDefaultDownloadDialog(); } catch { } })); return; }
+                    var view = tab.View;
+                    PopupGuard.WatchArea(
+                        () => view.RectangleToScreen(new Rectangle(Math.Max(0, view.Width - S(410)), 0, S(410), Math.Min(view.Height, S(600)))),
+                        () => !tab.Closed && tab.Core != null && core.IsDefaultDownloadDialogOpen,
+                        () => { try { core.CloseDefaultDownloadDialog(); } catch { } });
+                };
+            }
+            catch { }
             // Serve the built-in pages (New Tab, History, Settings) from https://swiftlet.home/
             try { core.SetVirtualHostNameToFolderMapping(AppEnv.HomeHost, AppEnv.PagesDir, CoreWebView2HostResourceAccessKind.Allow); } catch { }
             ApplyCoreSettings(core);
@@ -1331,6 +1482,7 @@ namespace Swiftlet
         void UpdateChrome()
         {
             UpdateAdButton();
+            UpdateZoomBadge();
             if (IsDisposed) return;
             var t = Current;
             string url = t?.Url;

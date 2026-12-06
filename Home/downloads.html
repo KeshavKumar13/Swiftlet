@@ -97,7 +97,7 @@
         '<div class="status">' + esc(d.vtStatus && d.state === "done" ? d.status.replace(" · " + d.vtStatus, "") : d.status) + '</div>' +
         (d.vtStatus && d.state === "done" ? '<div class="vt ' + esc(d.vt) + '">' + esc(d.vtStatus) + (d.vtLink ? ' · <a data-a="report">View report</a>' : "") + '</div>' : "") +
         '</div><div class="btns">' +
-        (d.needsOk ? '<button class="ib primary" data-a="confirm">Confirm</button>' : "") +
+        (d.needsOk && d.state === "progress" ? '<button class="ib primary" data-a="confirm">Confirm</button>' : "") +
         (d.exists ? '<button class="ib primary" data-a="open">Open</button><button class="ib" data-a="show">Show in folder</button>' +
           (d.vt !== "scanning" && d.vt !== "clean" && d.vt !== "bad" ? '<button class="ib" data-a="scan">Scan</button>' : "") : "") +
         (d.canPause ? '<button class="ib" data-a="pause">Pause</button>' : "") +

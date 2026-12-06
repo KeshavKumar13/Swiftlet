@@ -118,8 +118,11 @@ namespace Swiftlet
         public static bool IsRisky(string name) => Risky.Contains(System.IO.Path.GetExtension(name ?? ""));
 
         /// <summary>Opens the engine's own download panel, where SmartScreen's "Keep" button is.</summary>
+        public static DateTime ConfirmAt = DateTime.MinValue;
+
         public static void Confirm(DownloadItem d)
         {
+            ConfirmAt = DateTime.Now;
             try { d.Core?.OpenDefaultDownloadDialog(); d.OkPrompted = true; } catch { }
         }
 
@@ -271,12 +274,15 @@ namespace Swiftlet
                         }
                         d.Name = System.IO.Path.GetFileName(d.Path);
                         d.Op = null;
+                        if (d.NeedsOk) try { d.Core?.CloseDefaultDownloadDialog(); } catch { } // "Keep" was clicked
                         d.NeedsOk = false;
                         var done = d;
                         Application.OpenForms.Cast<Form>().FirstOrDefault()?.BeginInvoke((Action)(() => VirusTotal.OnFinished(done)));
                         break;
                     case CoreWebView2DownloadState.Interrupted:
                         d.Speed = 0;
+                        if (d.NeedsOk) try { d.Core?.CloseDefaultDownloadDialog(); } catch { }
+                        d.NeedsOk = false;
                         if (op.InterruptReason == CoreWebView2DownloadInterruptReason.UserPaused) d.State = "paused";
                         else if (op.InterruptReason == CoreWebView2DownloadInterruptReason.UserCanceled) { d.State = "cancelled"; d.Op = null; }
                         else
