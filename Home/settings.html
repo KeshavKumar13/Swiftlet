@@ -337,6 +337,11 @@
             <div class="sub">Built-in versions of the most-used “Enhancer for YouTube” features. If you also use that extension, turn one of them off so they don't fight each other.</div></div>
           <label class="switch"><input type="checkbox" id="ytOn"><span></span></label>
         </div>
+        <div class="item">
+          <div class="text"><div class="label">Pause other tabs when a video starts</div>
+            <div class="sub">When a tab starts playing video or sound, other tabs pause, on YouTube and every other site</div></div>
+          <label class="switch"><input type="checkbox" data-yt="PauseOtherTabs" data-always="1"><span></span></label>
+        </div>
         <div class="yt">
         <div class="item">
           <div class="text"><div class="label">Video quality</div><div class="sub">Used when a video starts</div></div>
@@ -389,6 +394,54 @@
         <div class="item">
           <div class="text"><div class="label">Hide end-screen cards</div><div class="sub">The video suggestions that cover the last seconds</div></div>
           <label class="switch"><input type="checkbox" data-yt="YtHideEndCards"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Don't start videos by themselves</div><div class="sub">A video page waits for you to press play (videos you click still play)</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtNoAutostart"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Volume boost</div><div class="sub">Louder than YouTube's 100% for quiet videos</div></div>
+          <select id="ytBoost"><option value="100">Off</option><option value="150">150%</option><option value="200">200%</option><option value="300">300%</option><option value="400">400%</option><option value="600">600%</option></select>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Picture</div><div class="sub">Brightness, contrast and colour of the video, without touching your screen settings</div></div>
+          <div class="btns">
+            <select id="ytBright" title=""><option value="70">Brightness 70%</option><option value="85">Brightness 85%</option><option value="100">Brightness 100%</option><option value="115">Brightness 115%</option><option value="130">Brightness 130%</option></select>
+            <select id="ytContrast"><option value="80">Contrast 80%</option><option value="90">Contrast 90%</option><option value="100">Contrast 100%</option><option value="115">Contrast 115%</option><option value="130">Contrast 130%</option></select>
+            <select id="ytSat"><option value="0">Colour 0%</option><option value="70">Colour 70%</option><option value="100">Colour 100%</option><option value="125">Colour 125%</option><option value="150">Colour 150%</option></select>
+          </div>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Extra player buttons</div><div class="sub">Loop, screenshot, picture-in-picture and cinema mode buttons in the player</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtButtons"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Cinema mode</div><div class="sub">Dim the rest of the page while a video plays</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtCinema"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Don't use 60 fps</div><div class="sub">Plays 30 fps versions: smoother on slow PCs and uses less data</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtNo60fps"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Play Shorts as normal videos</div><div class="sub">Opens Shorts in the regular player, with the timeline and controls</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtShortsAsVideos"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Expand video descriptions</div><div class="sub">Show the full description without clicking “more”</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtExpandDescription"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Hide comments</div><div class="sub"></div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtHideComments"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Hide recommended videos</div><div class="sub">The list next to the video</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtHideRelated"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Hide live chat</div><div class="sub"></div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtHideChat"><span></span></label>
         </div>
         </div>
       </div>
@@ -585,6 +638,9 @@
     $("ytSpeed").value = String(s.YtSpeed || 1);
     if (!$("ytSpeed").value) $("ytSpeed").value = "1";
     $("ytVolume").value = String(s.YtVolume == null ? -1 : s.YtVolume);
+    [["ytBoost", "YtBoost"], ["ytBright", "YtBrightness"], ["ytContrast", "YtContrast"], ["ytSat", "YtSaturation"]].forEach(function (p) {
+      var el = $(p[0]); el.value = String(s[p[1]] == null ? 100 : s[p[1]]); if (!el.value) el.value = "100";
+    });
     if (!$("ytVolume").value) $("ytVolume").value = "-1";
     Array.prototype.forEach.call(document.querySelectorAll("[data-yt]"), function (c) { c.checked = !!s[c.getAttribute("data-yt")]; });
     document.querySelector(".yt").classList.toggle("off", !s.YtEnabled);
@@ -682,6 +738,9 @@
   $("ytQuality").onchange = function () { s.YtQuality = this.value; save(); };
   $("ytSpeed").onchange = function () { s.YtSpeed = parseFloat(this.value); save(); };
   $("ytVolume").onchange = function () { s.YtVolume = parseInt(this.value, 10); save(); };
+  [["ytBoost", "YtBoost"], ["ytBright", "YtBrightness"], ["ytContrast", "YtContrast"], ["ytSat", "YtSaturation"]].forEach(function (p) {
+    $(p[0]).onchange = function () { s[p[1]] = parseInt(this.value, 10); save(); };
+  });
   Array.prototype.forEach.call(document.querySelectorAll("[data-yt]"), function (c) {
     c.onchange = function () { s[this.getAttribute("data-yt")] = this.checked; save(); };
   });

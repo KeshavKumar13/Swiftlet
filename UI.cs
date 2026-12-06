@@ -1152,6 +1152,9 @@ namespace Swiftlet
 
         public event EventHandler StarClicked;
         public event EventHandler ZoomClicked;
+        public event EventHandler SiteInfoClicked;     // the padlock / site icon on the left
+        bool iconHover;
+        public Rectangle IconRect => new Rectangle(S(6), (Height - S(28)) / 2, S(32), S(28));
 
         string zoomText;
         bool zoomHover;
@@ -1218,7 +1221,7 @@ namespace Swiftlet
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            starHover = zoomHover = false;
+            starHover = zoomHover = iconHover = false;
             SetHover(ClientRectangle.Contains(PointToClient(MousePosition)));
             Invalidate();
         }
@@ -1228,8 +1231,9 @@ namespace Swiftlet
             base.OnMouseMove(e);
             bool h = showStar && StarRect.Contains(e.Location);
             bool z = zoomText != null && ZoomRect.Contains(e.Location);
-            Cursor = h || z ? Cursors.Default : Cursors.IBeam;
-            if (h != starHover || z != zoomHover) { starHover = h; zoomHover = z; Invalidate(); }
+            bool ic = IconRect.Contains(e.Location);
+            Cursor = h || z || ic ? Cursors.Default : Cursors.IBeam;
+            if (h != starHover || z != zoomHover || ic != iconHover) { starHover = h; zoomHover = z; iconHover = ic; Invalidate(); }
         }
 
         protected override void OnLayout(LayoutEventArgs e)
@@ -1245,6 +1249,7 @@ namespace Swiftlet
             base.OnMouseDown(e);
             if (showStar && StarRect.Contains(e.Location)) { StarClicked?.Invoke(this, EventArgs.Empty); return; }
             if (zoomText != null && ZoomRect.Contains(e.Location)) { ZoomClicked?.Invoke(this, EventArgs.Empty); return; }
+            if (IconRect.Contains(e.Location)) { SiteInfoClicked?.Invoke(this, EventArgs.Empty); return; }
             Box.Focus();
         }
 
@@ -1261,6 +1266,7 @@ namespace Swiftlet
                 if (Box.Focused)
                     using (var p = new Pen(Theme.Accent, Math.Max(1.6f, DeviceDpi / 60f))) g.DrawPath(p, path);
             }
+            if (iconHover) Theme.Fill(g, Theme.Pressed, IconRect, IconRect.Height / 2f);
             var ir = new Rectangle(S(10), 0, S(24), Height);
             if (showLogo && logo != null)
                 g.DrawImage(logo, ir.Left + (ir.Width - logo.Width) / 2, (Height - logo.Height) / 2, logo.Width, logo.Height);

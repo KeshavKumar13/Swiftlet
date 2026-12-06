@@ -204,6 +204,7 @@ namespace Swiftlet
             address.LostFocus += (s, e) => UpdateChrome();
             navBar.Address.StarClicked += (s, e) => ToggleBookmark();
             navBar.Address.ZoomClicked += (s, e) => ShowZoomBubble();
+            navBar.Address.SiteInfoClicked += (s, e) => ShowSiteInfo();
             navBar.Address.Logo = Theme.Logo(S(18));
 
             storeBtn = AccentButton("Add to Swiftlet", S(124), "Install this extension in Swiftlet");
@@ -303,6 +304,81 @@ namespace Swiftlet
             PopupGuard.WatchArea(() => f.Bounds, () => !f.IsDisposed && f.Visible, () => f.Close(),
                 () => downloadsBtn.Owner.RectangleToScreen(downloadsBtn.Bounds));
             Sounds.Pop();
+        }
+
+        // ================================================================== site information (padlock)
+
+        SiteInfoPanel siteInfo;
+        DateTime siteInfoClosedAt;
+
+        async void ShowSiteInfo()
+        {
+            if (siteInfo != null && !siteInfo.IsDisposed) { siteInfo.Close(); return; }
+            if ((DateTime.Now - siteInfoClosedAt).TotalMilliseconds < 300) return; // the click that just closed it
+            var tab = Current;
+            string url = tab?.Url ?? "";
+            var p = siteInfo = new SiteInfoPanel();
+            p.FormClosed += (s, e) => { if (siteInfo == p) siteInfo = null; siteInfoClosedAt = DateTime.Now; };
+            Uri.TryCreate(url, UriKind.Absolute, out Uri u);
+            string host = u != null && (u.Scheme == "http" || u.Scheme == "https") ? u.Host : null;
+            Task<List<TorControl.Hop>> circuit = null;
+            Label loading = null;
+
+            if (AppEnv.IsHome(url) || host == null)
+            {
+                p.AddText(AppEnv.IsNewTab(url) || url.Length == 0 ? "New Tab" : "Swiftlet page", bold: true);
+                p.AddText("A page built into Swiftlet. Nothing here goes over the internet.", muted: true);
+            }
+            else
+            {
+                bool https = u.Scheme == "https";
+                p.AddText(host, bold: true);
+                p.AddText(https ? "Connection is secure" : "Connection is not secure", color: https ? Color.FromArgb(24, 128, 56) : Theme.CloseRed, top: 4);
+                p.AddText(https ? "What you send to this site (like passwords) is encrypted on the way."
+                                : "Don't enter passwords or card details on this site: they could be read on the way.", muted: true);
+                if (AppSettings.Current.AdBlockEnabled && tab?.AdsBlocked > 0)
+                    p.AddText(tab.AdsBlocked + " ads and trackers blocked on this page", muted: true, top: 6);
+                if (isTor)
+                {
+                    p.AddText("Tor circuit for this site", bold: true, top: 14);
+                    loading = p.AddText("Finding the circuit…", muted: true);
+                    circuit = TorControl.CircuitForAsync(host);
+                }
+            }
+
+            var addr = navBar.Address;
+            var anchor = addr.RectangleToScreen(addr.IconRect);
+            p.Location = new Point(anchor.Left, anchor.Bottom + S(8));
+            p.Show(this);
+            PopupGuard.WatchArea(() => p.Bounds, () => !p.IsDisposed && p.Visible, () => p.Close(),
+                () => { var a = navBar.Address; return a.RectangleToScreen(a.IconRect); });
+
+            if (circuit == null) return;
+            List<TorControl.Hop> hops = null;
+            try { hops = await circuit; } catch { }
+            if (p.IsDisposed) return;
+            p.Clear();
+            p.AddText(host, bold: true);
+            p.AddText("Tor circuit for this site", bold: true, top: 10);
+            if (hops == null || hops.Count == 0)
+                p.AddText("Tor hasn't carried this site yet, or that connection has closed. Reload the page and look again.", muted: true);
+            else
+            {
+                p.AddHop("This browser", "Swiftlet", null, false);
+                for (int i = 0; i < hops.Count; i++)
+                {
+                    string role = i == 0 ? "Entry (guard)" : i == hops.Count - 1 ? "Exit: sites see this address" : "Relay";
+                    p.AddHop(role, hops[i].Country, hops[i].Ip, false);
+                }
+                p.AddHop("The site", host, null, true);
+            }
+            p.AddButton("New circuit", true, async () =>
+            {
+                p.Close();
+                await TorService.NewIdentityAsync();
+                if (!IsDisposed) Current?.Core?.Reload();
+            });
+            p.AddText("Gives all Tor tabs new circuits and a new address.", muted: true, top: 4);
         }
 
         // ================================================================== zoom
@@ -1703,6 +1779,14 @@ namespace Swiftlet
         {
             switch (Str(m, "cmd"))
             {
+                case "media.play":
+                    // a tab started playing sound: pause everything playing in the other tabs
+                    if (!AppSettings.Current.PauseOtherTabs) return;
+                    foreach (var w in AllWindows)
+                        foreach (var t in w.tabStrip.Tabs)
+                            if (t != tab && t.Core != null)
+                                try { _ = t.Core.ExecuteScriptAsync(YouTube.PauseAllScript); } catch { }
+                    return;
                 case "pw.focus":
                     {
                         if (tab != Current || tab.Core == null) return;

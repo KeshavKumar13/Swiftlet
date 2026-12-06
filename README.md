@@ -77,19 +77,21 @@ You can also check any time from **⋯ → Check for updates**, or turn automati
 - **Private windows** (Ctrl+Shift+N) don't save history, cookies or form data.
 - **Tor windows** (Ctrl+Shift+U) send all traffic through the Tor network, which hides your IP address from websites and your browsing from your internet provider.
   - The official Tor client is downloaded from torproject.org the first time you use it.
+  - Click the padlock to see the Tor circuit for the site (entry, middle and exit relay, with their countries) and get a new circuit.
   - Tor is slower, and some sites block it.
   - For the strongest anonymity, use the official Tor Browser.
 - Microsoft Defender SmartScreen protection for downloads.
 
 ### YouTube tools
 Optional built-in controls, turned on in **Settings → YouTube**:
-- default quality, speed and volume
-- skip ads
-- theater mode
-- turn off autoplay
-- mouse-wheel volume
-- hide Shorts
-- hide end-screen cards
+- default quality, speed and volume, plus a volume boost up to 600%
+- skip ads, turn off autoplay of the next video, don't start videos by themselves
+- extra player buttons: loop, screenshot, picture-in-picture and cinema mode
+- theater mode, cinema mode, brightness/contrast/colour of the video
+- mouse-wheel volume, no 60 fps, Shorts as normal videos, expanded descriptions
+- hide Shorts, end-screen cards, comments, recommended videos or live chat
+
+**Pause other tabs** (on by default, works on every site): when one tab starts playing, the others pause.
 
 ### Backup and import
 - **Automatic backups** of bookmarks, history, passwords, settings and your extension list. They run every 6 hours to every week, and you choose what's included and where backups go.

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -76,6 +77,11 @@ namespace Swiftlet
                 if (File.Exists(geo6)) torrc.AppendLine("GeoIPv6File " + geo6);
                 torrc.AppendLine("__OwningControllerProcess " + Process.GetCurrentProcess().Id); // exits with Swiftlet
                 torrc.AppendLine("AvoidDiskWrites 1");
+                // control port (local only, cookie-protected): shows which relays carry each site, and asks for new circuits
+                if (ControlPort == 0) ControlPort = FreePort();
+                torrc.AppendLine("ControlPort 127.0.0.1:" + ControlPort);
+                torrc.AppendLine("CookieAuthentication 1");
+                torrc.AppendLine("CookieAuthFile " + CookieFile);
                 torrc.AppendLine("Log notice stdout");
                 string rc = Path.Combine(Dir, "torrc");
                 File.WriteAllText(rc, torrc.ToString());
@@ -117,6 +123,7 @@ namespace Swiftlet
                     return false;
                 }
                 Ready = true;
+                TorControl.StartListening();
                 return true;
             }
             catch (Exception ex)
@@ -147,10 +154,20 @@ namespace Swiftlet
         /// <summary>Restarts Tor so new connections use new circuits (a new IP address for sites).</summary>
         public static async Task<bool> NewIdentityAsync()
         {
+            // ask Tor for fresh circuits; restart it only if that doesn't work
+            try
+            {
+                var r = await TorControl.CommandAsync("SIGNAL NEWNYM");
+                if (r.Any(l => l.StartsWith("250"))) { TorControl.ForgetCircuits(); return true; }
+            }
+            catch { }
             Stop();
             await Task.Delay(500);
             return await EnsureAsync();
         }
+
+        public static int ControlPort { get; private set; }
+        public static string CookieFile => Path.Combine(Dir, "control_auth_cookie");
 
         // ---------------------------------------------------------------- download
 
@@ -211,6 +228,146 @@ namespace Swiftlet
                 File.Delete(tmp);
                 if (!Installed) throw new FileNotFoundException("tor.exe wasn't in the download");
             }
+        }
+    }
+
+    /// <summary>
+    /// Talks to the local Tor client's control port: which circuit (guard → middle → exit relay) each site uses,
+    /// and the country of each relay, like the circuit display in Tor Browser.
+    /// </summary>
+    static class TorControl
+    {
+        public class Hop { public string Name, Ip, CountryCode, Country; }
+
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> circuitByHost =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static TcpClient listener;
+
+        public static void ForgetCircuits() => circuitByHost.Clear();
+
+        static async Task<(TcpClient, StreamReader, StreamWriter)> ConnectAsync()
+        {
+            var c = new TcpClient();
+            await c.ConnectAsync(IPAddress.Loopback, TorService.ControlPort);
+            var stream = c.GetStream();
+            var r = new StreamReader(stream, Encoding.ASCII);
+            var w = new StreamWriter(stream, Encoding.ASCII) { NewLine = "\r\n", AutoFlush = true };
+            string cookie = BitConverter.ToString(File.ReadAllBytes(TorService.CookieFile)).Replace("-", "");
+            await w.WriteLineAsync("AUTHENTICATE " + cookie);
+            string ok = await r.ReadLineAsync();
+            if (ok == null || !ok.StartsWith("250")) { c.Close(); throw new IOException("Tor control login failed: " + ok); }
+            return (c, r, w);
+        }
+
+        /// <summary>Sends one command and returns the reply lines.</summary>
+        public static async Task<List<string>> CommandAsync(string cmd)
+        {
+            var (c, r, w) = await ConnectAsync();
+            using (c)
+            {
+                await w.WriteLineAsync(cmd);
+                var lines = new List<string>();
+                while (true)
+                {
+                    string line = await r.ReadLineAsync();
+                    if (line == null) break;
+                    lines.Add(line);
+                    // a reply ends with "NNN " (space after the code); "NNN-" and "NNN+" continue it
+                    if (line.Length >= 4 && char.IsDigit(line[0]) && line[3] == ' ') break;
+                }
+                return lines;
+            }
+        }
+
+        /// <summary>Follows Tor's stream events to remember which circuit carried each site.</summary>
+        public static void StartListening()
+        {
+            try { listener?.Close(); } catch { }
+            Task.Run(async () =>
+            {
+                try
+                {
+                    var (c, r, w) = await ConnectAsync();
+                    listener = c;
+                    await w.WriteLineAsync("SETEVENTS STREAM");
+                    string line;
+                    while ((line = await r.ReadLineAsync()) != null)
+                    {
+                        // 650 STREAM <id> <status> <circuit> <host:port> ...
+                        if (!line.StartsWith("650 STREAM ")) continue;
+                        var p = line.Split(' ');
+                        if (p.Length < 6 || (p[3] != "SUCCEEDED" && p[3] != "SENTCONNECT") || p[4] == "0") continue;
+                        string host = p[5];
+                        int colon = host.LastIndexOf(':');
+                        if (colon > 0) host = host.Substring(0, colon);
+                        circuitByHost[host] = p[4];
+                    }
+                }
+                catch { }
+            });
+        }
+
+        static string CountryName(string code)
+        {
+            if (string.IsNullOrEmpty(code) || code == "??") return "Unknown country";
+            try { return new System.Globalization.RegionInfo(code.ToUpperInvariant()).EnglishName; } catch { return code.ToUpperInvariant(); }
+        }
+
+        static string Value(List<string> lines, string key)
+        {
+            foreach (var l in lines)
+            {
+                int i = l.IndexOf(key + "=", StringComparison.Ordinal);
+                if (i >= 0) return l.Substring(i + key.Length + 1).Trim();
+            }
+            return null;
+        }
+
+        /// <summary>The relays a site's traffic goes through, entry first. Null if Tor hasn't carried that site yet.</summary>
+        public static async Task<List<Hop>> CircuitForAsync(string host)
+        {
+            if (string.IsNullOrEmpty(host)) return null;
+            string circ = null;
+            // the exact host, or the site's other hosts (www., cdn. …) as a fallback
+            if (!circuitByHost.TryGetValue(host, out circ))
+            {
+                string bare = host.StartsWith("www.") ? host.Substring(4) : host;
+                circ = circuitByHost.Where(kv => kv.Key.EndsWith(bare, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Value).LastOrDefault();
+            }
+            if (circ == null) return null;
+
+            var status = await CommandAsync("GETINFO circuit-status");
+            string path = null;
+            foreach (var l in status)
+            {
+                string line = l;
+                if (line.StartsWith("250") && line.Contains("=")) line = line.Substring(line.IndexOf('=') + 1); // "250-circuit-status=1 BUILT …"
+                var t = line.Trim().Split(' ');
+                if (t.Length > 2 && t[0] == circ && t[1] == "BUILT") { path = t[2]; break; }
+            }
+            if (path == null) return null;
+
+            var hops = new List<Hop>();
+            foreach (var relay in path.Split(','))
+            {
+                string fp = relay.Split('~')[0].TrimStart('$');
+                var hop = new Hop { Name = relay.Contains("~") ? relay.Split('~')[1] : fp.Substring(0, Math.Min(8, fp.Length)) };
+                try
+                {
+                    var ns = await CommandAsync("GETINFO ns/id/" + fp);
+                    var rLine = ns.FirstOrDefault(x => x.StartsWith("r "));
+                    if (rLine != null) { var f = rLine.Split(' '); if (f.Length > 6) hop.Ip = f[6]; }
+                    if (hop.Ip != null)
+                    {
+                        var cc = await CommandAsync("GETINFO ip-to-country/" + hop.Ip);
+                        hop.CountryCode = Value(cc, "ip-to-country/" + hop.Ip);
+                    }
+                }
+                catch { }
+                hop.Country = CountryName(hop.CountryCode);
+                hops.Add(hop);
+            }
+            return hops;
         }
     }
 

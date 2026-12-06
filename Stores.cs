@@ -55,6 +55,20 @@ namespace Swiftlet
         public bool YtWheelVolume { get; set; } = true;
         public bool YtHideShorts { get; set; } = false;
         public bool YtHideEndCards { get; set; } = false;
+        public bool YtNoAutostart { get; set; } = false;      // don't start playing when a video page opens
+        public int YtBoost { get; set; } = 100;               // volume boost, % (100 = off)
+        public bool YtNo60fps { get; set; } = false;
+        public bool YtShortsAsVideos { get; set; } = false;
+        public bool YtHideComments { get; set; } = false;
+        public bool YtHideRelated { get; set; } = false;
+        public bool YtHideChat { get; set; } = false;
+        public bool YtCinema { get; set; } = false;
+        public bool YtButtons { get; set; } = true;           // loop / screenshot / picture-in-picture / cinema buttons
+        public bool YtExpandDescription { get; set; } = false;
+        public int YtBrightness { get; set; } = 100;
+        public int YtContrast { get; set; } = 100;
+        public int YtSaturation { get; set; } = 100;
+        public bool PauseOtherTabs { get; set; } = true;      // a tab starting video/audio pauses the others
         public bool SavePasswords { get; set; } = true;
         public bool Autofill { get; set; } = true;
         public string UpdateRepo { get; set; } = "";           // GitHub "owner/repo"; empty = the repo this build came from
