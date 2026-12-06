@@ -496,7 +496,13 @@ namespace Swiftlet
     class TabStrip : Control
     {
         public readonly List<BrowserTab> Tabs = new List<BrowserTab>();
-        public BrowserTab Selected;
+        BrowserTab selected;
+        public BrowserTab Selected { get => selected; set { selected = value; EnsureVisible(value); } }
+        public event Action ListAllClicked;
+        public event Action<Point> TabDraggedOutside;   // while a torn-off tab is dragged (screen point)
+        int scrollX;                                     // tabs scrolled left when they don't all fit
+        int hoverArrow = -1;                             // 0 left, 1 right, 2 list-all
+        int dropMarkerIndex = -1;                        // another window's tab is being dragged over this strip
         public event Action<BrowserTab> TabClicked;
         public event Action<BrowserTab> TabCloseClicked;
         public event Action NewTabClicked;
@@ -548,7 +554,7 @@ namespace Swiftlet
             Invalidate();
         }
 
-        public void Remove(BrowserTab tab) { Tabs.Remove(tab); hover = -1; Invalidate(); }
+        public void Remove(BrowserTab tab) { Tabs.Remove(tab); hover = -1; scrollX = Math.Min(scrollX, MaxScrollX); Invalidate(); }
 
         public void LoadingChanged()
         {
@@ -561,19 +567,74 @@ namespace Swiftlet
         int TabTop => S(8);
         int CaptionWidth => S(46) * 3;
 
+        // Tabs shrink down to a minimum width (like Firefox), then the strip scrolls with arrow buttons.
+        int MinTabW => S(88);
+        int ArrowW => S(32);
+        int AvailTabs => Width - S(12) - S(40) - CaptionWidth - S(48); // keep empty space to drag the window
+        bool Overflow => Tabs.Count * MinTabW > AvailTabs;
+        int RegionLeft => Overflow ? S(6) + ArrowW : S(12);
+        int RegionWidth => Overflow ? Math.Max(MinTabW, AvailTabs - 2 * ArrowW - S(4)) : Tabs.Count * TabWidth();
+        int RegionRight => RegionLeft + RegionWidth;
+        int MaxScrollX => Math.Max(0, Tabs.Count * TabWidth() - RegionWidth);
+
         int TabWidth()
         {
             if (Tabs.Count == 0) return S(240);
-            int avail = Width - S(12) - S(40) - CaptionWidth - S(48); // keep empty space to drag the window
-            return Math.Max(S(48), Math.Min(S(240), avail / Tabs.Count));
+            if (Overflow) return MinTabW;
+            return Math.Max(MinTabW, Math.Min(S(240), AvailTabs / Tabs.Count));
         }
 
         Rectangle TabRect(int i)
         {
             int w = TabWidth();
-            int x = dragging && i == dragIndex ? dragX : S(12) + i * w; // the dragged tab follows the mouse
+            int x = dragging && i == dragIndex ? dragX : RegionLeft + i * w - scrollX; // the dragged tab follows the mouse
             return new Rectangle(x, TabTop, w, Height - TabTop);
         }
+
+        Rectangle ArrowRect(int which)
+        {
+            int h = S(30), y = TabTop + (Height - TabTop - h) / 2 - S(2);
+            if (which == 0) return new Rectangle(S(6), y, ArrowW - S(4), h);
+            if (which == 1) return new Rectangle(RegionRight + S(2), y, ArrowW - S(4), h);
+            return new Rectangle(Width - CaptionWidth - S(40), y, S(34), h); // list all tabs
+        }
+
+        void ScrollTabs(int dx)
+        {
+            int s = Math.Max(0, Math.Min(MaxScrollX, scrollX + dx));
+            if (s != scrollX) { scrollX = s; Invalidate(); }
+        }
+
+        /// <summary>Scrolls so a tab is fully visible (the selected one, a new one).</summary>
+        public void EnsureVisible(BrowserTab t)
+        {
+            int i = t == null ? -1 : Tabs.IndexOf(t);
+            if (i < 0 || !Overflow) { scrollX = Math.Min(scrollX, MaxScrollX); Invalidate(); return; }
+            int w = TabWidth(), left = i * w, right = left + w;
+            if (left < scrollX) scrollX = left;
+            else if (right > scrollX + RegionWidth) scrollX = right - RegionWidth;
+            scrollX = Math.Max(0, Math.Min(MaxScrollX, scrollX));
+            Invalidate();
+        }
+
+        protected override void OnResize(EventArgs e) { base.OnResize(e); EnsureVisible(selected); }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (Overflow) ScrollTabs(e.Delta > 0 ? -TabWidth() : TabWidth());
+        }
+
+        /// <summary>Insertion index for a tab dropped at this screen point (for tabs coming from other windows).</summary>
+        public int DropIndexAt(Point screen)
+        {
+            var p = PointToClient(screen);
+            int w = TabWidth();
+            return Math.Max(0, Math.Min(Tabs.Count, (p.X - RegionLeft + scrollX + w / 2) / w));
+        }
+
+        public void ShowDropMarker(Point screen) { int i = DropIndexAt(screen); if (i != dropMarkerIndex) { dropMarkerIndex = i; Invalidate(); } }
+        public void ClearDropMarker() { if (dropMarkerIndex != -1) { dropMarkerIndex = -1; Invalidate(); } }
 
         Rectangle CloseRect(Rectangle r)
         {
@@ -584,13 +645,13 @@ namespace Swiftlet
         Rectangle NewRect()
         {
             int s = S(28);
-            int x = S(12) + Tabs.Count * TabWidth() + S(6);
+            int x = Overflow ? ArrowRect(1).Right + S(4) : S(12) + Tabs.Count * TabWidth() + S(6);
             return new Rectangle(x, TabTop + (Height - TabTop - s) / 2, s, s);
         }
 
         Rectangle CaptionRect(int i) => new Rectangle(Width - CaptionWidth + i * S(46), 0, S(46), S(34));
 
-        bool ShowClose(int i) => TabRect(i).Width >= S(92) || Tabs[i] == Selected;
+        bool ShowClose(int i) => TabRect(i).Width >= MinTabW || Tabs[i] == Selected;
 
         bool NewHit(Point p) { var r = NewRect(); return p.X >= r.Left - S(2) && p.X < r.Right + S(2) && p.Y >= 0 && p.Y < Height; }
 
@@ -600,6 +661,7 @@ namespace Swiftlet
             for (int i = 0; i < Tabs.Count; i++)
             {
                 var r = TabRect(i);
+                if (Overflow && (p.X < RegionLeft || p.X >= RegionRight)) return -1;
                 if (p.X >= r.Left && p.X < r.Right && p.Y >= 0 && p.Y < Height) return i;
             }
             return -1;
@@ -625,7 +687,8 @@ namespace Swiftlet
                 long lp = m.LParam.ToInt64();
                 var p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
                 bool topEdge = !IsMaximized && p.Y < S(5);
-                bool onSomething = HitTab(p) >= 0 || NewHit(p) || HitCaption(p) >= 0;
+                bool onSomething = HitTab(p) >= 0 || NewHit(p) || HitCaption(p) >= 0 ||
+                    (Overflow && (ArrowRect(0).Contains(p) || ArrowRect(1).Contains(p) || ArrowRect(2).Contains(p)));
                 // Empty space and the top resize edge belong to the window: drag, double-click, snap, resize.
                 if (topEdge || !onSomething) m.Result = (IntPtr)HTTRANSPARENT;
             }
@@ -641,6 +704,8 @@ namespace Swiftlet
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
             int sel = Tabs.IndexOf(Selected);
+            bool overflow = Overflow;
+            if (overflow) g.SetClip(new Rectangle(RegionLeft, 0, RegionWidth, Height));
 
             // separators between inactive, un-hovered tabs
             for (int i = 1; i < Tabs.Count; i++)
@@ -668,6 +733,25 @@ namespace Swiftlet
                 using (var b = new SolidBrush(Theme.Toolbar))
                     g.FillPath(b, path);
                 DrawTabContent(g, sel, r, true);
+            }
+            if (dropMarkerIndex >= 0)
+            {
+                int x = RegionLeft + dropMarkerIndex * TabWidth() - scrollX;
+                Theme.Fill(g, Theme.Accent, new RectangleF(x - S(2), TabTop + S(4), S(4), Height - TabTop - S(10)), S(2));
+            }
+            g.ResetClip();
+
+            if (overflow)
+            {
+                string[] arrows = { "\uE76B", "\uE76C", "\uE70D" }; // ‹  ›  ⌄
+                for (int k = 0; k < 3; k++)
+                {
+                    var ar = ArrowRect(k);
+                    bool enabled = k == 2 || (k == 0 ? scrollX > 0 : scrollX < MaxScrollX);
+                    if (k == hoverArrow && enabled) Theme.Fill(g, Theme.Hover, ar, S(8));
+                    TextRenderer.DrawText(g, arrows[k], plusFont, ar, enabled ? Theme.Text : Theme.TextFaint,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
             }
 
             // "+" new tab button
@@ -784,9 +868,11 @@ namespace Swiftlet
                 if (dragging)
                 {
                     int w = TabWidth();
-                    int min = S(12), max = S(12) + (Tabs.Count - 1) * w;
+                    // near the ends of a scrolling strip, scroll along
+                    if (Overflow) { if (e.X < RegionLeft + S(10)) ScrollTabs(-S(12)); else if (e.X > RegionRight - S(10)) ScrollTabs(S(12)); }
+                    int min = Overflow ? RegionLeft : S(12), max = Overflow ? RegionRight - w : S(12) + (Tabs.Count - 1) * w;
                     dragX = Math.Max(min, Math.Min(max, e.X - dragOffset));
-                    int target = Math.Max(0, Math.Min(Tabs.Count - 1, (dragX - S(12) + w / 2) / w));
+                    int target = Math.Max(0, Math.Min(Tabs.Count - 1, (dragX - RegionLeft + scrollX + w / 2) / w));
                     if (target != dragIndex)
                     {
                         var t = Tabs[dragIndex];
@@ -800,10 +886,14 @@ namespace Swiftlet
                     if (torn != tornOff)
                     {
                         tornOff = torn;
-                        if (torn) { ghost = ghost ?? new TabGhost(Tabs[dragIndex].Title, Tabs[dragIndex].Favicon); ghost.ShowAt(Cursor.Position); }
-                        else { ghost?.Close(); ghost = null; }
+                        if (torn)
+                        {
+                            if (ghost == null) { ghost = new TabGhost(Tabs[dragIndex].Title, Tabs[dragIndex].Favicon); CapturePreview(Tabs[dragIndex], ghost); }
+                            ghost.ShowAt(Cursor.Position);
+                        }
+                        else { ghost?.Close(); ghost = null; TabDraggedOutside?.Invoke(new Point(-100000, -100000)); } // clears drop markers
                     }
-                    if (tornOff) ghost?.MoveTo(Cursor.Position);
+                    if (tornOff) { ghost?.MoveTo(Cursor.Position); TabDraggedOutside?.Invoke(Cursor.Position); }
                     Invalidate();
                     return;
                 }
@@ -812,12 +902,29 @@ namespace Swiftlet
             bool hc = h >= 0 && ShowClose(h) && CloseRect(TabRect(h)).Contains(e.Location);
             bool hn = NewHit(e.Location);
             int hcap = HitCaption(e.Location);
-            if (h != hover || hc != hoverClose || hn != hoverNew || hcap != hoverCaption)
+            int ha = !Overflow ? -1 : ArrowRect(0).Contains(e.Location) ? 0 : ArrowRect(1).Contains(e.Location) ? 1 : ArrowRect(2).Contains(e.Location) ? 2 : -1;
+            if (h != hover || hc != hoverClose || hn != hoverNew || hcap != hoverCaption || ha != hoverArrow)
             {
-                hover = h; hoverClose = hc; hoverNew = hn; hoverCaption = hcap;
+                hover = h; hoverClose = hc; hoverNew = hn; hoverCaption = hcap; hoverArrow = ha;
                 Invalidate();
             }
 
+        }
+
+        /// <summary>A small picture of the page for the dragged-tab preview, like Firefox.</summary>
+        static async void CapturePreview(BrowserTab t, TabGhost g)
+        {
+            try
+            {
+                var core = t.Core;
+                if (core == null) return;
+                var ms = new System.IO.MemoryStream();
+                await core.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Jpeg, ms);
+                if (g.IsDisposed) return;
+                ms.Position = 0;
+                using (var img = Image.FromStream(ms)) g.SetPreview(img);
+            }
+            catch { }
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)
@@ -829,7 +936,7 @@ namespace Swiftlet
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            hover = -1; hoverClose = hoverNew = false; hoverCaption = pressedCaption = -1;
+            hover = -1; hoverClose = hoverNew = false; hoverCaption = pressedCaption = -1; hoverArrow = -1;
             Invalidate();
         }
 
@@ -839,6 +946,12 @@ namespace Swiftlet
             if (e.Button != MouseButtons.Left) return;
             pressedCaption = HitCaption(e.Location);
             if (pressedCaption >= 0) { Invalidate(); return; }
+            if (Overflow)
+            {
+                if (ArrowRect(0).Contains(e.Location)) { ScrollTabs(-TabWidth() * 2); return; }
+                if (ArrowRect(1).Contains(e.Location)) { ScrollTabs(TabWidth() * 2); return; }
+                if (ArrowRect(2).Contains(e.Location)) { ListAllClicked?.Invoke(); return; }
+            }
             int h = HitTab(e.Location);
             if (h >= 0 && !(ShowClose(h) && CloseRect(TabRect(h)).Contains(e.Location)))
             {
@@ -897,12 +1010,14 @@ namespace Swiftlet
         }
     }
 
-    /// <summary>The little tab that follows the mouse while a tab is dragged out of the window.</summary>
+    /// <summary>A small window-like preview (title + picture of the page) that follows the mouse while a tab is dragged out.</summary>
     class TabGhost : Form
     {
         readonly string title;
         readonly Image icon;
+        Image preview;
         int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+        int HeaderH => S(32);
 
         public TabGhost(string title, Image icon)
         {
@@ -912,9 +1027,10 @@ namespace Swiftlet
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
-            Opacity = 0.9;
+            Opacity = 0.92;
+            DoubleBuffered = true;
             BackColor = Theme.Toolbar;
-            ClientSize = new Size(S(230), S(36));
+            ClientSize = new Size(S(280), HeaderH + S(150));
             Theme.RoundCorners(this);
         }
 
@@ -924,19 +1040,44 @@ namespace Swiftlet
             get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x20 | 0x80; cp.ClassStyle |= 0x20000; return cp; } // no-activate, click-through, tool window, shadow
         }
 
-        public void ShowAt(Point p) { MoveTo(p); Show(); }
-        public void MoveTo(Point p) => Location = new Point(p.X - S(40), p.Y - S(14));
+        public void ShowAt(Point p) { MoveTo(p); if (!Visible) Show(); }
+        public void MoveTo(Point p) => Location = new Point(p.X - S(30), p.Y + S(12));
+
+        public void SetPreview(Image img)
+        {
+            if (img == null || img.Width <= 0) return;
+            int w = S(280) - S(12);
+            int h = Math.Max(S(60), Math.Min(S(190), w * img.Height / img.Width));
+            var bmp = new Bitmap(w, h);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                // fill the width, crop the bottom if the page is very tall
+                int srcH = Math.Min(img.Height, img.Width * h / w);
+                g.DrawImage(img, new Rectangle(0, 0, w, h), new Rectangle(0, 0, img.Width, srcH), GraphicsUnit.Pixel);
+            }
+            preview?.Dispose();
+            preview = bmp;
+            ClientSize = new Size(S(280), HeaderH + h + S(6));
+            Invalidate();
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int x = S(10);
+            if (icon != null) { g.DrawImage(icon, x, (HeaderH - S(16)) / 2, S(16), S(16)); x += S(24); }
+            TextRenderer.DrawText(g, title, Font, new Rectangle(x, 0, Width - x - S(10), HeaderH), Theme.Text,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            var pr = new Rectangle(S(6), HeaderH, Width - S(12), Height - HeaderH - S(6));
+            if (preview != null) g.DrawImage(preview, pr.Location);
+            else Theme.Fill(g, Theme.Omnibox, pr, S(6));
             if (Theme.IsWindows11) using (var pen = new Pen(Theme.Border)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             else Theme.DrawPopupBorder(g, this);
-            int x = S(12);
-            if (icon != null) { g.DrawImage(icon, x, (Height - S(16)) / 2, S(16), S(16)); x += S(24); }
-            TextRenderer.DrawText(g, title, Font, new Rectangle(x, 0, Width - x - S(10), Height), Theme.Text,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         }
+
+        protected override void OnFormClosed(FormClosedEventArgs e) { preview?.Dispose(); base.OnFormClosed(e); }
     }
 
     /// <summary>Row under the tabs: nav buttons | address box (fills the middle) | extensions and menu.</summary>

@@ -124,6 +124,17 @@ namespace Swiftlet
             tabStrip.TabsReordered += () => ScheduleSessionSave();
             tabStrip.TabTornOff += (t, pt) => TearOff(t, pt);
             tabStrip.WindowDragRequested += DragWindowByTab;
+            tabStrip.TabDraggedOutside += pt =>
+            {
+                // show where the tab would land in another window
+                foreach (var w in AllWindows.Where(x => x != this && !x.IsDisposed))
+                {
+                    bool over = w.isPrivate == isPrivate && w.isTor == isTor && w.Visible && w.WindowState != FormWindowState.Minimized
+                        && w.tabStrip.RectangleToScreen(w.tabStrip.ClientRectangle).Contains(pt);
+                    if (over) w.tabStrip.ShowDropMarker(pt); else w.tabStrip.ClearDropMarker();
+                }
+            };
+            tabStrip.ListAllClicked += ShowAllTabsMenu;
             Activated += (s, e) => tabStrip.WindowActive = true;
             Deactivate += (s, e) => tabStrip.WindowActive = false;
 
@@ -1035,6 +1046,22 @@ namespace Swiftlet
             SwiftletContext.Show(new BrowserForm(url, privateWindow, restoreSession: false));
         }
 
+        /// <summary>The "⌄" button when tabs scroll: every tab in this window, click to switch.</summary>
+        void ShowAllTabsMenu()
+        {
+            var cms = new ContextMenuStrip();
+            PopupGuard.Watch(cms);
+            foreach (var t in tabStrip.Tabs)
+            {
+                var tab = t;
+                var it = Item(Short(string.IsNullOrWhiteSpace(t.Title) ? t.Url : t.Title, 50), null, (s, e) => SelectTab(tab));
+                it.Image = t.Favicon;
+                if (t == Current) it.Font = new Font(it.Font, FontStyle.Bold);
+                cms.Items.Add(it);
+            }
+            cms.Show(tabStrip, new Point(tabStrip.Width - S(46) * 3 - S(40), tabStrip.Height));
+        }
+
         [DllImport("user32.dll", EntryPoint = "ReleaseCapture")] static extern bool NativeReleaseCapture();
         [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr NativeSendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
@@ -1067,9 +1094,10 @@ namespace Swiftlet
             if (string.IsNullOrEmpty(url) || tabStrip.Tabs.Count < 2) return;
             var target = AllWindows.FirstOrDefault(w => w != this && !w.IsDisposed && w.Visible && w.isPrivate == isPrivate && w.isTor == isTor
                 && w.WindowState != FormWindowState.Minimized && w.tabStrip.RectangleToScreen(w.tabStrip.ClientRectangle).Contains(screen));
+            foreach (var w in AllWindows) w.tabStrip.ClearDropMarker();
             if (target != null)
             {
-                target.AddTab(url, true);
+                target.AddTab(url, true, target.tabStrip.DropIndexAt(screen));
                 target.Activate();
             }
             else
