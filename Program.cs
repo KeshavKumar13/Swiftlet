@@ -17,7 +17,6 @@ namespace Swiftlet
         static readonly string PipeName = "Swiftlet.Pipe." + Environment.UserName;
         static Mutex mutex;
 
-        [STAThread]
         /// <summary>Writes unexpected errors to errors.log in Swiftlet's data folder (for bug reports).</summary>
         static void LogError(Exception ex)
         {
@@ -31,6 +30,7 @@ namespace Swiftlet
             catch { }
         }
 
+        [STAThread] // the page engine (WebView2) and the UI need a single-threaded apartment
         static void Main(string[] args)
         {
             mutex = new Mutex(true, MutexName, out bool first);
