@@ -1076,11 +1076,20 @@ namespace Swiftlet
             {
                 // a tab opened only to download (a link with target=_blank, or Retry) closes itself, like Chrome
                 bool blank = string.IsNullOrEmpty(core.Source) || core.Source == "about:blank";
-                Downloads.OnDownloadStarting(this, e, isPrivate, () =>
+                Downloads.OnDownloadStarting(this, e, isPrivate, d =>
                 {
-                    if (blank && !tab.Closed && tabStrip.Tabs.Count > 1) CloseTab(tab);
-                    else if (blank) tab.Navigating = null;
+                    tab.Navigating = null;
                     if (tab == Current) UpdateChrome();
+                    if (!blank || d == null) return;
+                    // the empty tab is only closed once the file has finished (closing it earlier could stop the download)
+                    var t = new System.Windows.Forms.Timer { Interval = 1000 };
+                    t.Tick += (o, a) =>
+                    {
+                        if (!tab.Closed && d.Active) return;
+                        t.Stop(); t.Dispose();
+                        if (!tab.Closed && tabStrip.Tabs.Count > 1) CloseTab(tab);
+                    };
+                    t.Start();
                 });
             };
             core.NewWindowRequested += (s, e) => OnNewWindowRequested(tab, e);

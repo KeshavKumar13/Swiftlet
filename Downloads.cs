@@ -22,6 +22,7 @@ namespace Swiftlet
         [ScriptIgnore] public CoreWebView2DownloadOperation Op;
         [ScriptIgnore] public string ReplaceTarget;                       // "Replace" chosen: moved over the old file when done
         [ScriptIgnore] public long LastBytes, LastTick;
+        [ScriptIgnore] public Action Sync;                                 // re-reads the engine's state
 
         public bool Active => State == "progress" || State == "paused";
         public bool FileExists => State == "done" && !string.IsNullOrEmpty(Path) && File.Exists(Path);
@@ -123,66 +124,75 @@ namespace Swiftlet
             return string.IsNullOrEmpty(name) ? "download" : name;
         }
 
-        /// <summary>Decides where a download goes (asking if needed) and starts tracking it.</summary>
-        public static void OnDownloadStarting(Form owner, CoreWebView2DownloadStartingEventArgs e, bool isPrivate, Action afterStart)
+        /// <summary>Decides where a download goes (asking only if needed) and starts tracking it.</summary>
+        public static void OnDownloadStarting(Form owner, CoreWebView2DownloadStartingEventArgs e, bool isPrivate, Action<DownloadItem> afterStart)
         {
             var st = AppSettings.Current;
             var op = e.DownloadOperation;
             string name = CleanName(System.IO.Path.GetFileName(e.ResultFilePath ?? "") ?? "download");
             string folder = Folder;
+            try { Directory.CreateDirectory(folder); } catch { folder = DefaultFolder; }
+            string target = System.IO.Path.Combine(folder, name);
+            bool exists = File.Exists(target) || Items.Any(d => d.Active && string.Equals(d.Path, target, StringComparison.OrdinalIgnoreCase));
+            string mode = st.DownloadConflict ?? "ask";
+
+            // most downloads need no question: decide right here, without holding the download back
+            if (!st.AskWhereToSave && (!exists || mode != "ask"))
+            {
+                string replace = null;
+                if (exists)
+                {
+                    if (mode == "replace" && File.Exists(target)) replace = target;
+                    target = Unique(target);
+                }
+                Start(e, op, target, replace, isPrivate, afterStart);
+                return;
+            }
+
+            // a question is needed: hold the download until it's answered
+            e.Handled = true; // set before waiting, so the engine never shows its own prompt
             var deferral = e.GetDeferral();
             owner.BeginInvoke((Action)(() =>
             {
-                string replaceTarget = null;
                 try
                 {
-                    string target;
+                    string replaceTarget = null;
                     if (st.AskWhereToSave)
                     {
+                        string ext = System.IO.Path.GetExtension(name);
                         using (var dlg = new SaveFileDialog
                         {
-                            FileName = name, InitialDirectory = Directory.Exists(folder) ? folder : DefaultFolder,
-                            Title = "Save as", OverwritePrompt = true, AddExtension = true,
-                            Filter = (System.IO.Path.GetExtension(name).Length > 0 ? System.IO.Path.GetExtension(name).TrimStart('.').ToUpperInvariant() + " file|*" + System.IO.Path.GetExtension(name) + "|" : "") + "All files|*.*"
+                            FileName = name, InitialDirectory = folder, Title = "Save as", OverwritePrompt = true, AddExtension = true,
+                            Filter = (ext.Length > 0 ? ext.TrimStart('.').ToUpperInvariant() + " file|*" + ext + "|" : "") + "All files|*.*"
                         })
                         {
                             if (dlg.ShowDialog(owner) != DialogResult.OK) { e.Cancel = true; return; }
                             target = dlg.FileName;
-                            if (File.Exists(target)) { replaceTarget = target; target = Unique(target); } // already confirmed by the dialog
+                            if (File.Exists(target)) { replaceTarget = target; target = Unique(target); } // the dialog already asked
                         }
                     }
                     else
                     {
-                        Directory.CreateDirectory(folder);
-                        target = System.IO.Path.Combine(folder, name);
-                        if (File.Exists(target) || Items.Any(d => d.Active && string.Equals(d.Path, target, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            string mode = st.DownloadConflict ?? "ask";
-                            if (mode == "ask")
-                            {
-                                int pick = Msg.Choose(owner, "“" + name + "” is already in " + folder + ".\n\nReplace it, or keep both files?",
-                                    "File already exists", MessageBoxIcon.Question, "Replace", "Keep both", "Cancel");
-                                mode = pick == 0 ? "replace" : pick == 1 ? "rename" : "cancel";
-                            }
-                            if (mode == "cancel") { e.Cancel = true; return; }
-                            if (mode == "replace" && File.Exists(target)) { replaceTarget = target; target = Unique(target); }
-                            else target = Unique(target);
-                        }
+                        int pick = Msg.Choose(owner, "“" + name + "” is already in " + folder + ".\n\nReplace it, or keep both files?",
+                            "File already exists", MessageBoxIcon.Question, "Replace", "Keep both", "Cancel");
+                        if (pick == 2) { e.Cancel = true; return; }
+                        if (pick == 0 && File.Exists(target)) replaceTarget = target;
+                        target = Unique(target);
                     }
-                    e.ResultFilePath = target;
-                    e.Handled = true; // Swiftlet shows its own downloads panel
-                    Track(op, target, replaceTarget, isPrivate);
+                    Start(e, op, target, replaceTarget, isPrivate, afterStart);
                 }
-                catch (Exception ex)
-                {
-                    Debug.WriteLine(ex);
-                }
-                finally
-                {
-                    deferral.Complete();
-                    afterStart?.Invoke();
-                }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+                finally { deferral.Complete(); }
             }));
+        }
+
+        static void Start(CoreWebView2DownloadStartingEventArgs e, CoreWebView2DownloadOperation op, string target, string replaceTarget,
+            bool isPrivate, Action<DownloadItem> afterStart)
+        {
+            e.ResultFilePath = target;
+            e.Handled = true; // Swiftlet shows its own downloads panel
+            var d = Track(op, target, replaceTarget, isPrivate);
+            afterStart?.Invoke(d);
         }
 
         /// <summary>Expected size, or 0 when unknown (works whatever numeric type the SDK uses).</summary>
@@ -192,7 +202,7 @@ namespace Swiftlet
             catch { return 0; }
         }
 
-        static void Track(CoreWebView2DownloadOperation op, string target, string replaceTarget, bool isPrivate)
+        static DownloadItem Track(CoreWebView2DownloadOperation op, string target, string replaceTarget, bool isPrivate)
         {
             var d = new DownloadItem
             {
@@ -215,7 +225,7 @@ namespace Swiftlet
                 }
                 Notify(false);
             };
-            op.StateChanged += (s, a) =>
+            d.Sync = () =>
             {
                 switch (op.State)
                 {
@@ -258,9 +268,43 @@ namespace Swiftlet
                 Save();
                 Notify(true);
             };
+            op.StateChanged += (s, a) => d.Sync();
             Save();
             Notify(true);
             Started?.Invoke(d);
+            StartPolling();
+            return d;
+        }
+
+        // The engine's progress events don't always arrive, so progress is also read twice a second.
+        static Timer poll;
+        static void StartPolling()
+        {
+            if (poll == null)
+            {
+                poll = new Timer { Interval = 500 };
+                poll.Tick += (s, e) =>
+                {
+                    bool any = false;
+                    foreach (var d in Items.ToList())
+                    {
+                        if (d.Op == null || !d.Active) continue;
+                        any = true;
+                        try
+                        {
+                            long got = d.Op.BytesReceived;
+                            if (got != d.Received) { d.Received = got; Notify(false); }
+                            if (d.Total <= 0) d.Total = TotalOf(d.Op);
+                            var state = d.Op.State;
+                            if (state == CoreWebView2DownloadState.Completed && d.State != "done") d.Sync?.Invoke();
+                            else if (state == CoreWebView2DownloadState.Interrupted && d.State == "progress") d.Sync?.Invoke();
+                        }
+                        catch { }
+                    }
+                    if (!any) poll.Stop();
+                };
+            }
+            poll.Start();
         }
 
         static string Friendly(string reason)
