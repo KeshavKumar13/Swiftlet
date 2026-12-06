@@ -501,6 +501,10 @@ namespace Swiftlet
         public event Action<BrowserTab> TabCloseClicked;
         public event Action NewTabClicked;
         public event Action TabsReordered;
+        /// <summary>A tab was dragged out of the strip and dropped (screen point): open it in another window.</summary>
+        public event Action<BrowserTab, Point> TabTornOff;
+        bool tornOff;
+        TabGhost ghost;
 
         // dragging a tab to a new position
         int dragIndex = -1, dragOffset, dragX;
@@ -782,6 +786,15 @@ namespace Swiftlet
                         dragIndex = target;
                     }
                     hover = dragIndex; hoverClose = false;
+                    // dragged well above or below the strip: it will become its own window
+                    bool torn = Tabs.Count > 1 && (e.Y > Height + S(28) || e.Y < -S(28));
+                    if (torn != tornOff)
+                    {
+                        tornOff = torn;
+                        if (torn) { ghost = ghost ?? new TabGhost(Tabs[dragIndex].Title, Tabs[dragIndex].Favicon); ghost.ShowAt(Cursor.Position); }
+                        else { ghost?.Close(); ghost = null; }
+                    }
+                    if (tornOff) ghost?.MoveTo(Cursor.Position);
                     Invalidate();
                     return;
                 }
@@ -801,7 +814,7 @@ namespace Swiftlet
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
-            if (!Capture && dragging) { dragging = false; dragIndex = -1; Invalidate(); TabsReordered?.Invoke(); }
+            if (!Capture && dragging) { dragging = false; dragIndex = -1; tornOff = false; ghost?.Close(); ghost = null; Invalidate(); TabsReordered?.Invoke(); }
         }
 
         protected override void OnMouseLeave(EventArgs e)
@@ -832,10 +845,19 @@ namespace Swiftlet
             base.OnMouseUp(e);
             if (e.Button == MouseButtons.Left && dragIndex >= 0)
             {
-                bool wasDragging = dragging;
+                bool wasDragging = dragging, wasTorn = tornOff;
+                int idx = dragIndex;
                 dragging = false;
                 dragIndex = -1;
-                if (wasDragging) { Invalidate(); TabsReordered?.Invoke(); return; }
+                tornOff = false;
+                ghost?.Close(); ghost = null;
+                if (wasDragging)
+                {
+                    Invalidate();
+                    if (wasTorn && idx >= 0 && idx < Tabs.Count) TabTornOff?.Invoke(Tabs[idx], Cursor.Position);
+                    else TabsReordered?.Invoke();
+                    return;
+                }
             }
             int h = HitTab(e.Location);
             if (e.Button == MouseButtons.Left && pressedCaption >= 0)
@@ -863,6 +885,48 @@ namespace Swiftlet
             {
                 var t = Tabs[h]; hover = -1; TabCloseClicked?.Invoke(t);
             }
+        }
+    }
+
+    /// <summary>The little tab that follows the mouse while a tab is dragged out of the window.</summary>
+    class TabGhost : Form
+    {
+        readonly string title;
+        readonly Image icon;
+        int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+
+        public TabGhost(string title, Image icon)
+        {
+            this.title = title ?? "";
+            this.icon = icon;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            Opacity = 0.9;
+            BackColor = Theme.Toolbar;
+            ClientSize = new Size(S(230), S(36));
+            Theme.RoundCorners(this);
+        }
+
+        protected override bool ShowWithoutActivation => true;
+        protected override CreateParams CreateParams
+        {
+            get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x20 | 0x80; cp.ClassStyle |= 0x20000; return cp; } // no-activate, click-through, tool window, shadow
+        }
+
+        public void ShowAt(Point p) { MoveTo(p); Show(); }
+        public void MoveTo(Point p) => Location = new Point(p.X - S(40), p.Y - S(14));
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            if (Theme.IsWindows11) using (var pen = new Pen(Theme.Border)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            else Theme.DrawPopupBorder(g, this);
+            int x = S(12);
+            if (icon != null) { g.DrawImage(icon, x, (Height - S(16)) / 2, S(16), S(16)); x += S(24); }
+            TextRenderer.DrawText(g, title, Font, new Rectangle(x, 0, Width - x - S(10), Height), Theme.Text,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         }
     }
 

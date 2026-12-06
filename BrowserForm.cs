@@ -122,6 +122,7 @@ namespace Swiftlet
             tabStrip.TabCloseClicked += t => CloseTab(t);
             tabStrip.NewTabClicked += () => NewTab();
             tabStrip.TabsReordered += () => ScheduleSessionSave();
+            tabStrip.TabTornOff += (t, pt) => TearOff(t, pt);
             Activated += (s, e) => tabStrip.WindowActive = true;
             Deactivate += (s, e) => tabStrip.WindowActive = false;
 
@@ -1031,6 +1032,35 @@ namespace Swiftlet
         {
             if (isTor && privateWindow) { OpenTorWindow(url); return; } // stay on Tor
             SwiftletContext.Show(new BrowserForm(url, privateWindow, restoreSession: false));
+        }
+
+        /// <summary>
+        /// A tab dragged out of the tab strip: dropped on another Swiftlet window's tabs it joins that window,
+        /// anywhere else it opens in a new window where it was dropped (the page reloads there).
+        /// </summary>
+        void TearOff(BrowserTab tab, Point screen)
+        {
+            string url = tab.Url;
+            if (string.IsNullOrEmpty(url) || tabStrip.Tabs.Count < 2) return;
+            var target = AllWindows.FirstOrDefault(w => w != this && !w.IsDisposed && w.Visible && w.isPrivate == isPrivate && w.isTor == isTor
+                && w.WindowState != FormWindowState.Minimized && w.tabStrip.RectangleToScreen(w.tabStrip.ClientRectangle).Contains(screen));
+            if (target != null)
+            {
+                target.AddTab(url, true);
+                target.Activate();
+            }
+            else
+            {
+                var w = new BrowserForm(url, isPrivate, false, isTor)
+                {
+                    StartPosition = FormStartPosition.Manual,
+                    Size = WindowState == FormWindowState.Normal ? Size : new Size(S(1100), S(760))
+                };
+                var wa = Screen.FromPoint(screen).WorkingArea;
+                w.Location = new Point(Math.Max(wa.Left, Math.Min(screen.X - S(120), wa.Right - S(300))), Math.Max(wa.Top, Math.Min(screen.Y - S(18), wa.Bottom - S(200))));
+                SwiftletContext.Show(w);
+            }
+            CloseTab(tab);
         }
 
         /// <summary>Opens a window whose traffic goes through Tor (connects first, downloading Tor the first time).</summary>

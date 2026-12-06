@@ -14,7 +14,8 @@ namespace Swiftlet
     class BookmarkPopup : Form
     {
         readonly Bookmark folder;
-        readonly List<Bookmark> items;
+        List<Bookmark> items;
+        int dropRow = -1, dropMode;  // 1 before, 2 after, 3 into (a folder)
         readonly BookmarkPopup parentPopup;
         readonly Dictionary<Bookmark, Image> icons = new Dictionary<Bookmark, Image>();
         readonly Font font = new Font("Segoe UI", 9.5f), glyphFont = Theme.Icons(8f), emptyFont = new Font("Segoe UI", 9f, FontStyle.Italic);
@@ -37,6 +38,7 @@ namespace Swiftlet
             this.folder = folder;
             this.parentPopup = parentPopup;
             items = folder.Children.ToList();
+            AllowDrop = true; // drag rows to reorder them or move them into sub-folders
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -157,6 +159,117 @@ namespace Swiftlet
                 int y = S(8) + (track - thumb) * scroll / MaxScroll;
                 Theme.Fill(g, Theme.Separator, new RectangleF(ClientSize.Width - S(8), y, S(4), thumb), S(2));
             }
+            // where a dragged bookmark will land
+            if (dropMode != 0 && dropRow >= 0 && dropRow < items.Count)
+            {
+                var r = RowRect(dropRow);
+                if (dropMode == 3)
+                    using (var p = new Pen(Theme.Accent, S(2)))
+                    using (var path = Theme.Round(new RectangleF(r.Left + 1, r.Top + 1, r.Width - 2, r.Height - 2), S(6)))
+                        g.DrawPath(p, path);
+                else
+                {
+                    int y = dropMode == 1 ? r.Top : r.Bottom;
+                    Theme.Fill(g, Theme.Accent, new RectangleF(r.Left + S(4), y - S(1), r.Width - S(8), S(3)), 1.5f);
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------- drag and drop inside the popup
+
+        static List<string> DraggedIds(IDataObject data)
+        {
+            try
+            {
+                if (data.GetDataPresent(DragFormat) && data.GetData(DragFormat) is string id) return new List<string> { id };
+                string t = (data.GetData(DataFormats.UnicodeText) as string ?? "").Trim();
+                if (!t.StartsWith("swiftlet-bookmarks:")) return null;
+                var ids = t.Substring("swiftlet-bookmarks:".Length).Split(',').Select(x => x.Trim()).Where(x => Bookmarks.ById(x) != null).ToList();
+                return ids.Count > 0 ? ids : null;
+            }
+            catch { return null; }
+        }
+
+        void ComputeDrop(Point screen, List<string> ids)
+        {
+            var p = PointToClient(screen);
+            int oldRow = dropRow, oldMode = dropMode;
+            // auto-scroll near the edges
+            if (p.Y < S(18) && scroll > 0) { scroll--; Invalidate(); }
+            else if (p.Y > ClientSize.Height - S(18) && scroll < MaxScroll) { scroll++; Invalidate(); }
+            int row = RowAt(p);
+            if (row < 0)
+            {
+                dropRow = items.Count - 1;
+                dropMode = items.Count == 0 ? 0 : 2; // below the last row: at the end
+            }
+            else
+            {
+                var r = RowRect(row);
+                var n = items[row];
+                double rel = (p.Y - r.Top) / (double)r.Height;
+                dropRow = row;
+                if (n.IsFolder && rel > 0.25 && rel < 0.75 && !ids.Contains(n.Id)) dropMode = 3;
+                else dropMode = rel < 0.5 ? 1 : 2;
+            }
+            if (dropRow != oldRow || dropMode != oldMode)
+            {
+                Invalidate();
+                // hold over a folder to open it, like menus
+                hoverTimer.Stop();
+                if (dropMode == 3) { hover = dropRow; hoverTimer.Start(); }
+            }
+        }
+
+        protected override void OnDragEnter(DragEventArgs e) { base.OnDragEnter(e); OnDragOver(e); }
+
+        protected override void OnDragOver(DragEventArgs e)
+        {
+            base.OnDragOver(e);
+            var ids = DraggedIds(e.Data);
+            if (ids == null) { e.Effect = DragDropEffects.None; return; }
+            e.Effect = DragDropEffects.Move;
+            ComputeDrop(new Point(e.X, e.Y), ids);
+        }
+
+        protected override void OnDragLeave(EventArgs e)
+        {
+            base.OnDragLeave(e);
+            dropMode = 0; dropRow = -1;
+            Invalidate();
+        }
+
+        protected override void OnDragDrop(DragEventArgs e)
+        {
+            base.OnDragDrop(e);
+            var ids = DraggedIds(e.Data);
+            int row = dropRow, mode = dropMode;
+            dropMode = 0; dropRow = -1;
+            hoverTimer.Stop();
+            if (ids == null) { Invalidate(); return; }
+            if ((mode == 1 || mode == 2) && row >= 0 && ids.Contains(items[row].Id)) { Invalidate(); return; } // dropped on itself
+            string folderId = folder.Id; // null for the "»" list = the bookmarks bar itself
+            if (mode == 3 && row >= 0) Bookmarks.Move(ids, items[row].Id);
+            else if (mode == 1 && row >= 0) Bookmarks.Move(ids, folderId, beforeId: items[row].Id);
+            else if (mode == 2 && row >= 0) Bookmarks.Move(ids, folderId, afterId: items[row].Id);
+            else Bookmarks.Move(ids, folderId);
+            if (folder.Id == null) { CloseAll(); return; } // the "»" list: the bar shows the new order
+            Root.Reload();
+        }
+
+        /// <summary>Re-reads the folders' contents after a move (this popup and any open sub-folder popups).</summary>
+        void Reload()
+        {
+            if (IsDisposed) return;
+            if (folder.Id != null) items = folder.Children.ToList();
+            scroll = Math.Max(0, Math.Min(scroll, MaxScroll));
+            foreach (var img in icons.Values) img?.Dispose();
+            icons.Clear();
+            int rows = Math.Max(1, Math.Min(items.Count, MaxRows));
+            var size = new Size(ClientSize.Width, rows * RowH + S(12));
+            if (ClientSize != size) ClientSize = size;
+            Invalidate();
+            child?.Reload();
         }
 
         public void ScrollBy(int rows)

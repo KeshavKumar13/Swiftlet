@@ -2,7 +2,7 @@
 ; Build:  ISCC.exe /DAppVersion=1.0.0 installer\Swiftlet.iss      (after "dotnet publish ... -o publish")
 
 #ifndef AppVersion
-  #define AppVersion "1.0.11"
+  #define AppVersion "1.0.12"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\publish"
