@@ -855,13 +855,10 @@ namespace Swiftlet
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            // the only tab: dragging it anywhere carries the window (shown as a preview), like Firefox
             if (dragIndex >= 0 && e.Button == MouseButtons.Left && Tabs.Count == 1 && !dragging &&
                 (Math.Abs(e.X - dragStart.X) >= SystemInformation.DragSize.Width * 2 || Math.Abs(e.Y - dragStart.Y) >= SystemInformation.DragSize.Height * 2))
-            {
-                dragIndex = -1;
-                WindowDragRequested?.Invoke();
-                return;
-            }
+                dragging = true;
             if (dragIndex >= 0 && e.Button == MouseButtons.Left && dragIndex < Tabs.Count)
             {
                 if (!dragging && Math.Abs(e.X - dragStart.X) >= SystemInformation.DragSize.Width * 2) dragging = true;
@@ -882,7 +879,7 @@ namespace Swiftlet
                     }
                     hover = dragIndex; hoverClose = false;
                     // dragged well above or below the strip: it will become its own window
-                    bool torn = Tabs.Count > 1 && (e.Y > Height + S(28) || e.Y < -S(28));
+                    bool torn = Tabs.Count == 1 || e.Y > Height + S(28) || e.Y < -S(28);
                     if (torn != tornOff)
                     {
                         tornOff = torn;
@@ -1022,7 +1019,8 @@ namespace Swiftlet
         public TabGhost(string title, Image icon)
         {
             this.title = title ?? "";
-            this.icon = icon;
+            // own copy: the tab's icon can be replaced (and disposed) while the preview is showing
+            try { this.icon = icon == null ? null : new Bitmap(icon); } catch { this.icon = null; }
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -1067,7 +1065,7 @@ namespace Swiftlet
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             int x = S(10);
-            if (icon != null) { g.DrawImage(icon, x, (HeaderH - S(16)) / 2, S(16), S(16)); x += S(24); }
+            if (icon != null) { try { g.DrawImage(icon, x, (HeaderH - S(16)) / 2, S(16), S(16)); } catch { } x += S(24); }
             TextRenderer.DrawText(g, title, Font, new Rectangle(x, 0, Width - x - S(10), HeaderH), Theme.Text,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             var pr = new Rectangle(S(6), HeaderH, Width - S(12), Height - HeaderH - S(6));
@@ -1077,7 +1075,7 @@ namespace Swiftlet
             else Theme.DrawPopupBorder(g, this);
         }
 
-        protected override void OnFormClosed(FormClosedEventArgs e) { preview?.Dispose(); base.OnFormClosed(e); }
+        protected override void OnFormClosed(FormClosedEventArgs e) { preview?.Dispose(); icon?.Dispose(); base.OnFormClosed(e); }
     }
 
     /// <summary>Row under the tabs: nav buttons | address box (fills the middle) | extensions and menu.</summary>

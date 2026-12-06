@@ -1055,7 +1055,7 @@ namespace Swiftlet
             {
                 var tab = t;
                 var it = Item(Short(string.IsNullOrWhiteSpace(t.Title) ? t.Url : t.Title, 50), null, (s, e) => SelectTab(tab));
-                it.Image = t.Favicon;
+                try { it.Image = t.Favicon == null ? null : new Bitmap(t.Favicon); } catch { }
                 if (t == Current) it.Font = new Font(it.Font, FontStyle.Bold);
                 cms.Items.Add(it);
             }
@@ -1069,17 +1069,35 @@ namespace Swiftlet
         /// Dragging the only tab moves the whole window, like Chrome. Dropped on another Swiftlet window's tabs,
         /// the tab joins that window and this window closes (so a torn-off tab can go back where it came from).
         /// </summary>
+        bool movingByTab;
+
+        BrowserForm MergeTargetAt(Point pt) => AllWindows.FirstOrDefault(w => w != this && !w.IsDisposed && w.Visible && w.isPrivate == isPrivate && w.isTor == isTor
+            && w.WindowState != FormWindowState.Minimized && w.tabStrip.RectangleToScreen(w.tabStrip.ClientRectangle).Contains(pt));
+
+        /// <summary>While the window is dragged by its tab: over another window's tabs, show where it will go and fade this window.</summary>
+        void UpdateMergeHint()
+        {
+            var pt = Cursor.Position;
+            var target = MergeTargetAt(pt);
+            foreach (var w in AllWindows.Where(x => x != this && !x.IsDisposed))
+                if (w == target) w.tabStrip.ShowDropMarker(pt); else w.tabStrip.ClearDropMarker();
+            double want = target != null ? 0.55 : 1.0;
+            if (Math.Abs(Opacity - want) > 0.01) Opacity = want;
+        }
+
         void DragWindowByTab()
         {
             NativeReleaseCapture();
-            NativeSendMessage(Handle, 0xA1 /* WM_NCLBUTTONDOWN */, (IntPtr)2 /* HTCAPTION */, IntPtr.Zero); // returns when the move ends
+            movingByTab = true;
+            try { NativeSendMessage(Handle, 0xA1 /* WM_NCLBUTTONDOWN */, (IntPtr)2 /* HTCAPTION */, IntPtr.Zero); } // returns when the move ends
+            finally { movingByTab = false; }
+            foreach (var w in AllWindows) w.tabStrip.ClearDropMarker();
             var pt = Cursor.Position;
             var tab = tabStrip.Tabs.FirstOrDefault();
             if (tab == null || string.IsNullOrEmpty(tab.Url)) return;
-            var target = AllWindows.FirstOrDefault(w => w != this && !w.IsDisposed && w.Visible && w.isPrivate == isPrivate && w.isTor == isTor
-                && w.WindowState != FormWindowState.Minimized && w.tabStrip.RectangleToScreen(w.tabStrip.ClientRectangle).Contains(pt));
-            if (target == null) return;
-            target.AddTab(tab.Url, true);
+            var target = MergeTargetAt(pt);
+            if (target == null) { Opacity = 1.0; return; }
+            target.AddTab(tab.Url, true, target.tabStrip.DropIndexAt(pt));
             target.Activate();
             CloseTab(tab); // the last tab: closes this window
         }
@@ -1091,10 +1109,29 @@ namespace Swiftlet
         void TearOff(BrowserTab tab, Point screen)
         {
             string url = tab.Url;
-            if (string.IsNullOrEmpty(url) || tabStrip.Tabs.Count < 2) return;
-            var target = AllWindows.FirstOrDefault(w => w != this && !w.IsDisposed && w.Visible && w.isPrivate == isPrivate && w.isTor == isTor
-                && w.WindowState != FormWindowState.Minimized && w.tabStrip.RectangleToScreen(w.tabStrip.ClientRectangle).Contains(screen));
+            var target = MergeTargetAt(screen);
             foreach (var w in AllWindows) w.tabStrip.ClearDropMarker();
+            if (tabStrip.Tabs.Count == 1)
+            {
+                if (tabStrip.RectangleToScreen(tabStrip.ClientRectangle).Contains(screen)) return; // let go on its own tabs: nothing to do
+                if (target != null && !string.IsNullOrEmpty(url))
+                {
+                    // the window's only tab joins the other window; this window closes
+                    target.AddTab(url, true, target.tabStrip.DropIndexAt(screen));
+                    target.Activate();
+                    CloseTab(tab);
+                }
+                else
+                {
+                    // dropped elsewhere: the window moves there
+                    if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+                    var wa = Screen.FromPoint(screen).WorkingArea;
+                    Location = new Point(Math.Max(wa.Left - Width + S(100), Math.Min(screen.X - S(80), wa.Right - S(100))), Math.Max(wa.Top, Math.Min(screen.Y - S(18), wa.Bottom - S(60))));
+                    Activate();
+                }
+                return;
+            }
+            if (string.IsNullOrEmpty(url)) return;
             if (target != null)
             {
                 target.AddTab(url, true, target.tabStrip.DropIndexAt(screen));
@@ -2412,6 +2449,7 @@ namespace Swiftlet
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0x0216 /* WM_MOVING */ && movingByTab) UpdateMergeHint();
             if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero && CustomFrame)
             {
                 // First RECT of NCCALCSIZE_PARAMS is the proposed window rect; keep its top so no caption is drawn.

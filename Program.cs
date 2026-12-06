@@ -18,6 +18,19 @@ namespace Swiftlet
         static Mutex mutex;
 
         [STAThread]
+        /// <summary>Writes unexpected errors to errors.log in Swiftlet's data folder (for bug reports).</summary>
+        static void LogError(Exception ex)
+        {
+            if (ex == null) return;
+            try
+            {
+                Directory.CreateDirectory(AppEnv.DataDir);
+                File.AppendAllText(Path.Combine(AppEnv.DataDir, "errors.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + Application.ProductVersion + "\r\n" + ex + "\r\n\r\n");
+            }
+            catch { }
+        }
+
         static void Main(string[] args)
         {
             mutex = new Mutex(true, MutexName, out bool first);
@@ -28,6 +41,10 @@ namespace Swiftlet
             Backup.ApplyPendingRestore(); // a restore chosen in Settings is put in place now
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             Application.EnableVisualStyles();
+            // a glitch in drawing or a menu shouldn't take the browser down: log it and carry on
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) => LogError(e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => LogError(e.ExceptionObject as Exception);
             Application.SetCompatibleTextRenderingDefault(false);
             AppEnv.InstallPages();
             Theme.Apply(AppSettings.Current.Theme);
