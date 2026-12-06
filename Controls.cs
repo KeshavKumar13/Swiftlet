@@ -22,7 +22,12 @@ namespace Swiftlet
 
         public CoreWebView2 Core => Ready && !Closed ? View.CoreWebView2 : null;
         public string Navigating;
-        public string YtScriptId;      // the built-in YouTube tools script registered on this tab      // address being opened (shown right away, before the page answers)
+        public string YtScriptId;      // the built-in YouTube tools script registered on this tab
+        public CoreWebView2Environment Env;
+        // ad blocker
+        public bool AdFilterOn;
+        public string AdScriptId, AdSite, MainNavUri;
+        public int AdsBlocked;      // address being opened (shown right away, before the page answers)
 
         public string Url => Navigating ?? (Core != null ? Core.Source : PendingUrl);
     }

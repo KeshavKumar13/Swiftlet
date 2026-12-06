@@ -36,6 +36,10 @@ namespace Swiftlet
         public string DownloadConflict { get; set; } = "ask"; // ask, rename (keep both), replace
         public bool ShowDownloadsPanel { get; set; } = true;
 
+        // ad blocker
+        public bool AdBlockEnabled { get; set; } = true;
+        public List<string> AdBlockAllowSites { get; set; } = new List<string>();
+
         // built-in YouTube tools
         public bool YtEnabled { get; set; } = false;
         public string YtQuality { get; set; } = "auto";      // auto, max, hd2160, hd1440, hd1080, hd720, large (480p), medium (360p)

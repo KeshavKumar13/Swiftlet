@@ -56,6 +56,11 @@
   .checks { display: flex; flex-wrap: wrap; gap: 10px 22px; padding: 2px 20px 16px; font-size: 14px; }
   .checks label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
   .checks input, .radio input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .allowlist { padding: 0 20px 14px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .allowlist .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 6px 5px 12px; border: 1px solid var(--border); border-radius: 16px; font-size: 13px; }
+  .allowlist .chip button { border: 0; background: transparent; color: var(--muted); width: 22px; height: 22px; border-radius: 50%; cursor: pointer; font-size: 15px; line-height: 1; }
+  .allowlist .chip button:hover { background: var(--border); color: var(--fg); }
+  .allowlist .none { color: var(--muted); font-size: 13px; }
   .yt.off { opacity: .45; pointer-events: none; }
   .yt .item:first-child { border-top: 1px solid var(--border); }
   .path { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; }
@@ -73,6 +78,8 @@
     <a href="#autofill">Passwords &amp; autofill</a>
     <a href="#bookmarks">Bookmarks</a>
     <a href="#import">Import &amp; export</a>
+    <a href="#adblock">Ad blocker</a>
+    <a href="#tor">Tor (anonymous)</a>
     <a href="#downloads">Downloads</a>
     <a href="#youtube">YouTube</a>
     <a href="#backup">Backup &amp; restore</a>
@@ -209,6 +216,48 @@
         </div>
       </div>
       <div class="notice" id="importStatus"></div>
+    </section>
+
+    <section id="adblock">
+      <h2>Ad blocker</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Block ads and trackers</div><div class="sub" id="abStatus"></div></div>
+          <label class="switch"><input type="checkbox" id="abOn"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Filter lists</div>
+            <div class="sub">AdGuard DNS filter and Peter Lowe's list · updated every 4 days · last update: <span id="abUpdated"></span></div></div>
+          <button class="btn" id="abUpdate">Update now</button>
+        </div>
+        <div class="item" style="border-bottom:0">
+          <div class="text"><div class="label">Sites where ads are allowed</div>
+            <div class="sub">Use the shield button in the toolbar to allow or block ads on the site you're on</div></div>
+        </div>
+        <div id="abAllow" class="allowlist"></div>
+      </div>
+    </section>
+
+    <section id="tor">
+      <h2>Tor (anonymous browsing)</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Tor windows</div>
+            <div class="sub">A Tor window sends everything through the Tor network, so sites see a Tor address instead of yours and your
+              internet provider can't see which sites you visit. The first time, Swiftlet downloads the official Tor client from
+              torproject.org (about 15 MB). Shortcut: Ctrl+Shift+U.</div></div>
+          <button class="btn primary" id="torOpen">Open a Tor window</button>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Status</div><div class="sub" id="torStatus"></div></div>
+          <div class="btns"><button class="btn" id="torNew">New identity</button><button class="btn" id="torStop">Stop Tor</button></div>
+        </div>
+        <div class="item">
+          <div class="text"><div class="sub">Good to know: Tor is slower than normal browsing, some sites block it or show extra captchas
+            (DuckDuckGo works better than Google there), and Swiftlet doesn't have Tor Browser's anti-fingerprinting protections.
+            If you need strong anonymity, use the official Tor Browser.</div></div>
+        </div>
+      </div>
     </section>
 
     <section id="downloads">
@@ -465,6 +514,21 @@
     $("restoreSub").textContent = m.canRestore
       ? "Reopen the tabs and windows from the last time Swiftlet was open. Also in the ⋯ menu."
       : "Nothing to restore: the previous session is already open or there isn't one yet.";
+    var ab = m.adblock || {};
+    $("abOn").checked = s.AdBlockEnabled !== false;
+    $("abStatus").textContent = (s.AdBlockEnabled === false ? "Off" : (ab.status || "")) + (ab.blocked ? " · " + ab.blocked.toLocaleString() + " blocked since Swiftlet started" : "");
+    $("abUpdated").textContent = ab.updated || "never";
+    var al = $("abAllow"); al.innerHTML = "";
+    (ab.allow || []).forEach(function (site) {
+      var c = document.createElement("span"); c.className = "chip"; c.textContent = site;
+      var x = document.createElement("button"); x.textContent = "×"; x.setAttribute("aria-label", "Block ads on " + site);
+      x.onclick = function () { send({ cmd: "adblock.allow.remove", site: site }); };
+      c.appendChild(x); al.appendChild(c);
+    });
+    if (!(ab.allow || []).length) al.innerHTML = '<span class="none">None. Ads are blocked everywhere.</span>';
+    var tor = m.tor || {};
+    $("torStatus").textContent = tor.ready ? "Connected" : (tor.installed ? tor.status : "Not downloaded yet");
+    $("torNew").disabled = $("torStop").disabled = !tor.ready;
     $("dlFolder").textContent = m.downloadFolder || "";
     $("dlAsk").checked = !!s.AskWhereToSave;
     $("dlConflict").value = s.DownloadConflict || "ask";
@@ -551,6 +615,11 @@
     r.onchange = function () { if (this.checked) { s.StartupMode = this.value; save(); } };
   });
   $("restoreSession").onclick = function () { this.disabled = true; send({ cmd: "session.restore" }); };
+  $("abOn").onchange = function () { s.AdBlockEnabled = this.checked; save(); };
+  $("abUpdate").onclick = function () { $("abStatus").textContent = "Updating filter lists…"; send({ cmd: "adblock.update" }); };
+  $("torOpen").onclick = function () { send({ cmd: "tor.open" }); };
+  $("torNew").onclick = function () { send({ cmd: "tor.newid" }); };
+  $("torStop").onclick = function () { send({ cmd: "tor.stop" }); };
   $("dlChange").onclick = function () { send({ cmd: "dl.chooseFolder" }); };
   $("dlOpen").onclick = function () { send({ cmd: "dl.folder" }); };
   $("dlPage").onclick = function () { location.href = "downloads.html"; };

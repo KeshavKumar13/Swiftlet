@@ -95,6 +95,7 @@ namespace Swiftlet
             if (importOnly) ImportWizard.ShowSingle();
             else Show(new BrowserForm(startUrl, isPrivate: false, restoreSession: true));
             Backup.Start();
+            AdBlock.Start();
             startListener?.Invoke(SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext());
         }
 
@@ -198,6 +199,31 @@ namespace Swiftlet
         public static bool WantForceDark => AppSettings.Current.MatchSiteTheme && Theme.IsDark;
 
         static Task<CoreWebView2Environment> env;
+
+        static Task<CoreWebView2Environment> torEnv;
+        static int torEnvPort;
+
+        /// <summary>
+        /// A separate engine for Tor windows: its own profile folder, all traffic through Tor's SOCKS port,
+        /// no local DNS lookups, no WebRTC address leaks, no QUIC. Nothing from it is kept on disk between runs.
+        /// </summary>
+        public static Task<CoreWebView2Environment> GetTorEnvironmentAsync(int port)
+        {
+            if (torEnv == null || torEnvPort != port)
+            {
+                torEnvPort = port;
+                string folder = Path.Combine(DataDir, "TorProfile");
+                try { if (Directory.Exists(folder)) Directory.Delete(folder, true); } catch { }
+                var options = new CoreWebView2EnvironmentOptions(
+                    "--proxy-server=socks5://127.0.0.1:" + port +
+                    " --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\"" +
+                    " --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp" +
+                    " --disable-quic --disable-features=NetworkPrediction");
+                options.AreBrowserExtensionsEnabled = false;
+                torEnv = CoreWebView2Environment.CreateAsync(null, folder, options);
+            }
+            return torEnv;
+        }
 
         public static Task<CoreWebView2Environment> GetEnvironmentAsync()
         {

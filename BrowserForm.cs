@@ -39,7 +39,7 @@ namespace Swiftlet
         static readonly Font GlyphFont = Theme.Icons(10.5f);
 
         // ---------------------------------------------------------------- per-window state
-        readonly bool isPrivate, restoreSession;
+        readonly bool isPrivate, restoreSession, isTor;
         readonly string startUrl;
         List<ExtInfo> extInfos = new List<ExtInfo>();
         bool installing, runtimeErrorShown;
@@ -87,9 +87,11 @@ namespace Swiftlet
             if (ActiveControl == focusSink && Form.ActiveForm == this) Current?.View?.Focus();
         }
 
-        public BrowserForm(string startUrl, bool isPrivate, bool restoreSession)
+        public BrowserForm(string startUrl, bool isPrivate, bool restoreSession, bool isTor = false)
         {
             this.startUrl = startUrl;
+            this.isTor = isTor;
+            if (isTor) isPrivate = true; // Tor windows keep nothing, like private windows
             this.isPrivate = isPrivate;
             this.restoreSession = restoreSession && !isPrivate;
             Text = AppEnv.AppName;
@@ -133,6 +135,8 @@ namespace Swiftlet
             AppSettings.Changed += OnSettingsChanged;
             Bookmarks.Changed += OnBookmarksChanged;
             Downloads.Changed += OnDownloadsChanged;
+            AdBlock.Changed += OnAdBlockChanged;
+            TorService.Changed += OnAdBlockChanged; // refreshes Settings pages too
             Downloads.Started += OnDownloadStarted;
             Favicons.Updated += OnFaviconsUpdated;
             Vault.Changed += OnVaultChanged;
@@ -147,6 +151,8 @@ namespace Swiftlet
             AppSettings.Changed -= OnSettingsChanged;
             Bookmarks.Changed -= OnBookmarksChanged;
             Downloads.Changed -= OnDownloadsChanged;
+            AdBlock.Changed -= OnAdBlockChanged;
+            TorService.Changed -= OnAdBlockChanged;
             Downloads.Started -= OnDownloadStarted;
             Favicons.Updated -= OnFaviconsUpdated;
             Vault.Changed -= OnVaultChanged;
@@ -185,7 +191,7 @@ namespace Swiftlet
             updateBtn = AccentButton("Update", S(84), "A new version of Swiftlet is ready");
             updateBtn.Click += (s, e) => PromptInstall();
 
-            privateLabel = new ToolStripLabel("  Private")
+            privateLabel = new ToolStripLabel("" + (isTor ? "  Tor" : "  Private"))
             {
                 Visible = isPrivate, Font = new Font("Segoe UI Semibold", 9f), Margin = new Padding(0, 0, S(8), 0),
                 ToolTipText = "Pages you open in this window aren't saved to history. Cookies are deleted when you close it."
@@ -221,7 +227,16 @@ namespace Swiftlet
                 if (flyout != null && !flyout.IsDisposed) { flyout.Close(); return; } // second click closes it
                 ShowDownloadsFlyout();
             };
-            toolbar.Items.AddRange(new ToolStripItem[] { privateLabel, storeBtn, updateBtn, downloadsBtn, extMenuBtn, mainMenuBtn });
+            adBtn = new ToolStripDropDownButton("\uEA18")
+            {
+                Font = GlyphFont, ShowDropDownArrow = false, AutoToolTip = false, AutoSize = false,
+                Size = new Size(S(34), S(34)), Margin = new Padding(S(1), 0, S(1), 0)
+            };
+            PopupGuard.Watch(adBtn.DropDown);
+            adBtn.DropDownItems.Add(new ToolStripMenuItem("…"));
+            adBtn.DropDownOpening += (s, e) => BuildAdMenu();
+            toolbar.Items.AddRange(new ToolStripItem[] { privateLabel, storeBtn, updateBtn, downloadsBtn, adBtn, extMenuBtn, mainMenuBtn });
+            UpdateAdButton();
             UpdateDownloadsButton();
         }
 
@@ -322,6 +337,8 @@ namespace Swiftlet
             m.Add(Item("New tab", "Ctrl+T", (s, e) => NewTab()));
             m.Add(Item("New window", "Ctrl+N", (s, e) => OpenWindow(null, false)));
             m.Add(Item("New private window", "Ctrl+Shift+N", (s, e) => OpenWindow(null, true)));
+            m.Add(Item("New Tor window", "Ctrl+Shift+U", (s, e) => OpenTorWindow()));
+            if (isTor) m.Add(Item("New Tor identity (new IP)", null, (s, e) => NewTorIdentity()));
             m.Add(new ToolStripSeparator());
 
             var bm = Item("Bookmarks", null, null);
@@ -856,8 +873,26 @@ namespace Swiftlet
 
         // ================================================================== windows
 
-        void OpenWindow(string url, bool privateWindow) =>
+        void OpenWindow(string url, bool privateWindow)
+        {
+            if (isTor && privateWindow) { OpenTorWindow(url); return; } // stay on Tor
             SwiftletContext.Show(new BrowserForm(url, privateWindow, restoreSession: false));
+        }
+
+        /// <summary>Opens a window whose traffic goes through Tor (connects first, downloading Tor the first time).</summary>
+        void OpenTorWindow(string url = null)
+        {
+            if (!TorService.Ready)
+                using (var dlg = new TorConnectDialog())
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            SwiftletContext.Show(new BrowserForm(url ?? "https://check.torproject.org/", true, false, isTor: true));
+        }
+
+        async void NewTorIdentity()
+        {
+            await TorService.NewIdentityAsync();
+            if (!IsDisposed) Current?.Core?.Reload();
+        }
 
         /// <summary>Switch to an already-open History/Settings tab, or open one.</summary>
         void OpenSingleton(string url)
@@ -900,13 +935,20 @@ namespace Swiftlet
         {
             try
             {
-                var env = await AppEnv.GetEnvironmentAsync();
+                if (isTor && !await TorService.EnsureAsync())
+                {
+                    if (!tab.Closed && !IsDisposed)
+                        Msg.Show(this, "Couldn't connect to Tor.\n\n" + TorService.Status, AppEnv.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                var env = isTor ? await AppEnv.GetTorEnvironmentAsync(TorService.Port) : await AppEnv.GetEnvironmentAsync();
+                tab.Env = env;
                 if (tab.Closed) return;
                 if (isPrivate)
                 {
                     var opts = env.CreateCoreWebView2ControllerOptions();
                     opts.IsInPrivateModeEnabled = true;
-                    opts.ProfileName = "Private";
+                    opts.ProfileName = isTor ? "Tor" : "Private";
                     await tab.View.EnsureCoreWebView2Async(env, opts);
                 }
                 else await tab.View.EnsureCoreWebView2Async(env);
@@ -977,9 +1019,14 @@ namespace Swiftlet
             // login helper (offers saved passwords, notices new ones); runs in every web page
             _ = core.AddScriptToExecuteOnDocumentCreatedAsync(Vault.PageScript);
             RegisterYouTubeScript(tab);
+            core.WebResourceRequested += (s, e) => OnResourceRequested(tab, e);
             core.NavigationStarting += (s, e) =>
             {
                 if (tab == Current) ClosePicker();
+                tab.MainNavUri = e.Uri;
+                tab.AdSite = AdBlock.SiteOf(e.Uri);
+                tab.AdsBlocked = 0;
+                if (tab == Current) UpdateAdButton();
                 // links opened by the page itself (new tab, typed elsewhere): show where it's going right away
                 if (tab.Navigating == null && (e.IsUserInitiated || string.IsNullOrEmpty(core.Source) || core.Source == "about:blank"))
                     tab.Navigating = e.Uri;
@@ -1244,6 +1291,7 @@ namespace Swiftlet
 
         void UpdateChrome()
         {
+            UpdateAdButton();
             if (IsDisposed) return;
             var t = Current;
             string url = t?.Url;
@@ -1673,7 +1721,14 @@ namespace Swiftlet
                 restartNeeded = AppEnv.WantForceDark != AppEnv.ForceDarkActive,
                 backupFolder = Backup.Folder,
                 canRestore = CanRestoreLastSession,
-                downloadFolder = Downloads.Folder
+                downloadFolder = Downloads.Folder,
+                adblock = new
+                {
+                    status = AdBlock.Status, domains = AdBlock.DomainCount, blocked = AdBlock.TotalBlocked,
+                    updated = AdBlock.LastUpdate == DateTime.MinValue ? "never" : AdBlock.LastUpdate.ToString("d MMM yyyy, h:mm tt"),
+                    allow = AppSettings.Current.AdBlockAllowSites ?? new List<string>()
+                },
+                tor = new { status = TorService.Status, ready = TorService.Ready, installed = TorService.Installed, progress = TorService.Progress }
             });
         }
 
@@ -1771,6 +1826,11 @@ namespace Swiftlet
                         }
                     }
                     break;
+                case "adblock.update": _ = AdBlock.UpdateAsync(); break;
+                case "adblock.allow.remove": AdBlock.SetAllowed(Str(m, "site"), false); break;
+                case "tor.open": OpenTorWindow(); break;
+                case "tor.stop": TorService.Stop(); OnAdBlockChanged(); break;
+                case "tor.newid": _ = TorService.NewIdentityAsync(); break;
                 case "session.restore":
                     RestoreLastSession();
                     break;
@@ -1876,12 +1936,81 @@ namespace Swiftlet
             if (core == null) return;
             try
             {
+                // ad blocker: request filter only while it's on (so it costs nothing when off)
+                bool want = AppSettings.Current.AdBlockEnabled;
+                if (want && !tab.AdFilterOn) core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+                else if (!want && tab.AdFilterOn) core.RemoveWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+                tab.AdFilterOn = want;
+                if (tab.AdScriptId != null) core.RemoveScriptToExecuteOnDocumentCreated(tab.AdScriptId);
+                tab.AdScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(AdBlock.Script());
+
                 if (tab.YtScriptId != null) core.RemoveScriptToExecuteOnDocumentCreated(tab.YtScriptId);
                 tab.YtScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(YouTube.Script());
                 if ((core.Source ?? "").IndexOf("youtube", StringComparison.OrdinalIgnoreCase) >= 0)
                     await core.ExecuteScriptAsync(YouTube.UpdateScript());
             }
             catch { }
+        }
+
+        // ================================================================== ad blocker
+
+        void OnResourceRequested(BrowserTab tab, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            if (!tab.AdFilterOn || tab.Env == null || tab.AdSite == null) return;
+            string uri = e.Request.Uri;
+            if (e.ResourceContext == CoreWebView2WebResourceContext.Document && uri == tab.MainNavUri) return; // the page itself
+            if (!uri.StartsWith("http", StringComparison.OrdinalIgnoreCase) || AdBlock.AllowedOn(tab.AdSite)) return;
+            if (!Uri.TryCreate(uri, UriKind.Absolute, out var u)) return;
+            string host = u.Host.ToLowerInvariant();
+            if (host == tab.AdSite || host.EndsWith("." + tab.AdSite)) return; // the site's own servers
+            if (!AdBlock.IsBlocked(host)) return;
+            try { e.Response = tab.Env.CreateWebResourceResponse(null, 403, "Blocked by Swiftlet", ""); } catch { return; }
+            tab.AdsBlocked++;
+            AdBlock.TotalBlocked++;
+        }
+
+        ToolStripDropDownButton adBtn;
+
+        void BuildAdMenu()
+        {
+            var m = adBtn.DropDownItems;
+            m.Clear();
+            var tab = Current;
+            string site = tab?.AdSite;
+            var head = new ToolStripMenuItem("Ad blocker") { Enabled = false, Font = new Font("Segoe UI Semibold", 9f) };
+            m.Add(head);
+            int n = tab?.AdsBlocked ?? 0;
+            m.Add(new ToolStripMenuItem(n == 0 ? "Nothing blocked on this page" : n + (n == 1 ? " ad or tracker" : " ads and trackers") + " blocked on this page") { Enabled = false });
+            if (site != null && !AppEnv.IsHome(tab?.Url))
+            {
+                bool on = !AdBlock.AllowedOn(site);
+                var toggle = Item((on ? "Allow ads on " : "Block ads on ") + site, null, (s, e) =>
+                {
+                    AdBlock.SetAllowed(site, on);
+                    Current?.Core?.Reload();
+                });
+                m.Add(toggle);
+            }
+            m.Add(new ToolStripSeparator());
+            m.Add(Item("Ad blocker settings", null, (s, e) => OpenSingleton(AppEnv.SettingsUrl + "#adblock")));
+        }
+
+        void UpdateAdButton()
+        {
+            if (adBtn == null) return;
+            bool show = AppSettings.Current.AdBlockEnabled;
+            if (adBtn.Visible != show) adBtn.Visible = show;
+            var site = Current?.AdSite;
+            var color = site != null && !AppEnv.IsHome(Current?.Url) && AdBlock.AllowedOn(site) ? Theme.TextFaint : Theme.Accent;
+            if (adBtn.ForeColor != color) adBtn.ForeColor = color;
+        }
+
+        void OnAdBlockChanged()
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired) { BeginInvoke((Action)OnAdBlockChanged); return; }
+            foreach (var t in tabStrip.Tabs.Where(x => x.Core != null && (x.Url ?? "").StartsWith(AppEnv.SettingsUrl, StringComparison.OrdinalIgnoreCase)))
+                PostInit(t.Core);
         }
 
         void OnSettingsChanged()
@@ -2048,6 +2177,7 @@ namespace Swiftlet
                 case Keys.Control | Keys.T: NewTab(); return true;
                 case Keys.Control | Keys.N: OpenWindow(null, false); return true;
                 case Keys.Control | Keys.Shift | Keys.N: OpenWindow(null, true); return true;
+                case Keys.Control | Keys.Shift | Keys.U: OpenTorWindow(); return true;
                 case Keys.Control | Keys.W:
                 case Keys.Control | Keys.F4: CloseTab(Current); return true;
                 case Keys.Control | Keys.Shift | Keys.T: ReopenClosedTab(); return true;
