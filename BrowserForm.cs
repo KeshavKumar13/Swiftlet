@@ -123,6 +123,7 @@ namespace Swiftlet
             tabStrip.NewTabClicked += () => NewTab();
             tabStrip.TabsReordered += () => ScheduleSessionSave();
             tabStrip.TabTornOff += (t, pt) => TearOff(t, pt);
+            tabStrip.WindowDragRequested += DragWindowByTab;
             Activated += (s, e) => tabStrip.WindowActive = true;
             Deactivate += (s, e) => tabStrip.WindowActive = false;
 
@@ -1032,6 +1033,28 @@ namespace Swiftlet
         {
             if (isTor && privateWindow) { OpenTorWindow(url); return; } // stay on Tor
             SwiftletContext.Show(new BrowserForm(url, privateWindow, restoreSession: false));
+        }
+
+        [DllImport("user32.dll", EntryPoint = "ReleaseCapture")] static extern bool NativeReleaseCapture();
+        [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr NativeSendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        /// <summary>
+        /// Dragging the only tab moves the whole window, like Chrome. Dropped on another Swiftlet window's tabs,
+        /// the tab joins that window and this window closes (so a torn-off tab can go back where it came from).
+        /// </summary>
+        void DragWindowByTab()
+        {
+            NativeReleaseCapture();
+            NativeSendMessage(Handle, 0xA1 /* WM_NCLBUTTONDOWN */, (IntPtr)2 /* HTCAPTION */, IntPtr.Zero); // returns when the move ends
+            var pt = Cursor.Position;
+            var tab = tabStrip.Tabs.FirstOrDefault();
+            if (tab == null || string.IsNullOrEmpty(tab.Url)) return;
+            var target = AllWindows.FirstOrDefault(w => w != this && !w.IsDisposed && w.Visible && w.isPrivate == isPrivate && w.isTor == isTor
+                && w.WindowState != FormWindowState.Minimized && w.tabStrip.RectangleToScreen(w.tabStrip.ClientRectangle).Contains(pt));
+            if (target == null) return;
+            target.AddTab(tab.Url, true);
+            target.Activate();
+            CloseTab(tab); // the last tab: closes this window
         }
 
         /// <summary>

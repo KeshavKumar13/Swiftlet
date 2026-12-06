@@ -503,6 +503,8 @@ namespace Swiftlet
         public event Action TabsReordered;
         /// <summary>A tab was dragged out of the strip and dropped (screen point): open it in another window.</summary>
         public event Action<BrowserTab, Point> TabTornOff;
+        /// <summary>The window's only tab is being dragged: move the whole window (and maybe merge it into another).</summary>
+        public event Action WindowDragRequested;
         bool tornOff;
         TabGhost ghost;
 
@@ -769,6 +771,13 @@ namespace Swiftlet
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (dragIndex >= 0 && e.Button == MouseButtons.Left && Tabs.Count == 1 && !dragging &&
+                (Math.Abs(e.X - dragStart.X) >= SystemInformation.DragSize.Width * 2 || Math.Abs(e.Y - dragStart.Y) >= SystemInformation.DragSize.Height * 2))
+            {
+                dragIndex = -1;
+                WindowDragRequested?.Invoke();
+                return;
+            }
             if (dragIndex >= 0 && e.Button == MouseButtons.Left && dragIndex < Tabs.Count)
             {
                 if (!dragging && Math.Abs(e.X - dragStart.X) >= SystemInformation.DragSize.Width * 2) dragging = true;
