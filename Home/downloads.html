@@ -47,6 +47,11 @@
   .ib:hover { background: var(--border); }
   .ib.primary { color: var(--accent); }
   .x { width: 32px; padding: 0; font-size: 18px; color: var(--muted); }
+  .vt { font-size: 12px; margin-top: 4px; display: inline-flex; gap: 6px; align-items: center; }
+  .vt.clean { color: #188038; } :root.dark .vt.clean { color: #81c995; }
+  .vt.bad { color: var(--red); font-weight: 600; } .vt.suspicious { color: #b06000; } :root.dark .vt.suspicious { color: #fdd663; }
+  .vt.scanning, .vt.skipped, .vt.error { color: var(--muted); }
+  .vt a { color: var(--accent); cursor: pointer; }
   .empty { text-align: center; color: var(--muted); margin-top: 80px; font-size: 15px; }
 </style>
 </head>
@@ -89,8 +94,12 @@
         '<div class="info"><div class="name">' + (d.exists ? '<a data-a="open">' + esc(d.name) + '</a>' : esc(d.name)) + '</div>' +
         '<div class="url" title="">' + esc(d.url) + '</div>' +
         (active ? '<div class="bar' + (d.total > 0 ? "" : " indet") + '"><i style="width:' + pct + '%"></i></div>' : "") +
-        '<div class="status">' + esc(d.status) + '</div></div><div class="btns">' +
-        (d.exists ? '<button class="ib primary" data-a="open">Open</button><button class="ib" data-a="show">Show in folder</button>' : "") +
+        '<div class="status">' + esc(d.vtStatus && d.state === "done" ? d.status.replace(" · " + d.vtStatus, "") : d.status) + '</div>' +
+        (d.vtStatus && d.state === "done" ? '<div class="vt ' + esc(d.vt) + '">' + esc(d.vtStatus) + (d.vtLink ? ' · <a data-a="report">View report</a>' : "") + '</div>' : "") +
+        '</div><div class="btns">' +
+        (d.needsOk ? '<button class="ib primary" data-a="confirm">Confirm</button>' : "") +
+        (d.exists ? '<button class="ib primary" data-a="open">Open</button><button class="ib" data-a="show">Show in folder</button>' +
+          (d.vt !== "scanning" && d.vt !== "clean" && d.vt !== "bad" ? '<button class="ib" data-a="scan">Scan</button>' : "") : "") +
         (d.canPause ? '<button class="ib" data-a="pause">Pause</button>' : "") +
         (d.canResume ? '<button class="ib primary" data-a="resume">Resume</button>' : "") +
         (active ? '<button class="ib" data-a="cancel">Cancel</button>' : "") +

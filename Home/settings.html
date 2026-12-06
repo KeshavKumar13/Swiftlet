@@ -81,6 +81,7 @@
     <a href="#adblock">Ad blocker</a>
     <a href="#tor">Tor (anonymous)</a>
     <a href="#downloads">Downloads</a>
+    <a href="#virustotal">VirusTotal</a>
     <a href="#youtube">YouTube</a>
     <a href="#backup">Backup &amp; restore</a>
     <a href="#privacy">Privacy</a>
@@ -284,8 +285,46 @@
           <label class="switch"><input type="checkbox" id="dlPanel"><span></span></label>
         </div>
         <div class="item">
+          <div class="text"><div class="label">Check downloads with Microsoft Defender SmartScreen</div>
+            <div class="sub">Windows' own check. For new or rarely downloaded programs it asks you to click “Keep” before the file is saved.</div></div>
+          <label class="switch"><input type="checkbox" id="smartScreen"><span></span></label>
+        </div>
+        <div class="item">
           <div class="text"><div class="label">All downloads</div><div class="sub">Pause, resume, retry, open or show files in their folder</div></div>
           <button class="btn" id="dlPage">Open Downloads</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="virustotal">
+      <h2>VirusTotal</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Scan downloads with VirusTotal</div>
+            <div class="sub">When a download finishes, Swiftlet asks VirusTotal (70+ antivirus engines) about it. Files that are too big are skipped and you're told.
+              You can also scan any file from the Downloads page.</div></div>
+          <label class="switch"><input type="checkbox" id="vtOn"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Your VirusTotal API key</div>
+            <div class="sub" id="vtKeyState">VirusTotal needs a free personal key. Create a free account, then copy the key from your profile → API key.</div>
+            <div style="display:flex;gap:8px;margin-top:10px">
+              <input type="password" id="vtKey" placeholder="Paste your API key" style="flex:1;min-width:0" autocomplete="off">
+              <button class="btn primary" id="vtSave">Save key</button>
+            </div></div>
+          <button class="btn" id="vtJoin">Get a free key</button>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Upload files VirusTotal hasn't seen before</div>
+            <div class="sub">Swiftlet first checks the file's fingerprint, which uploads nothing. Uploaded files can be seen by VirusTotal and security companies,
+              so leave this off if you download private documents.</div></div>
+          <label class="switch"><input type="checkbox" id="vtUpload"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Largest file to upload</div><div class="sub">Bigger files are only checked by fingerprint</div></div>
+          <select id="vtMax">
+            <option value="32">32 MB</option><option value="100">100 MB</option><option value="200">200 MB</option><option value="650">650 MB (VirusTotal maximum)</option>
+          </select>
         </div>
       </div>
     </section>
@@ -530,6 +569,13 @@
     $("torStatus").textContent = tor.ready ? "Connected" : (tor.installed ? tor.status : "Not downloaded yet");
     $("torNew").disabled = $("torStop").disabled = !tor.ready;
     $("dlFolder").textContent = m.downloadFolder || "";
+    $("smartScreen").checked = s.SmartScreen !== false;
+    var vt = m.vt || {};
+    $("vtOn").checked = !!s.VtEnabled;
+    $("vtUpload").checked = s.VtUpload !== false;
+    $("vtMax").value = String(s.VtMaxMB || 32); if (!$("vtMax").value) $("vtMax").value = "32";
+    $("vtKeyState").textContent = vt.hasKey ? "Key saved (encrypted for your Windows account). Paste a new one to replace it, or save an empty box to remove it."
+      : "VirusTotal needs a free personal key. Create a free account, then copy the key from your profile → API key.";
     $("dlAsk").checked = !!s.AskWhereToSave;
     $("dlConflict").value = s.DownloadConflict || "ask";
     $("dlPanel").checked = s.ShowDownloadsPanel !== false;
@@ -620,6 +666,12 @@
   $("torOpen").onclick = function () { send({ cmd: "tor.open" }); };
   $("torNew").onclick = function () { send({ cmd: "tor.newid" }); };
   $("torStop").onclick = function () { send({ cmd: "tor.stop" }); };
+  $("smartScreen").onchange = function () { s.SmartScreen = this.checked; save(); };
+  $("vtOn").onchange = function () { s.VtEnabled = this.checked; save(); };
+  $("vtUpload").onchange = function () { s.VtUpload = this.checked; save(); };
+  $("vtMax").onchange = function () { s.VtMaxMB = parseInt(this.value, 10); save(); };
+  $("vtSave").onclick = function () { send({ cmd: "vt.key", key: $("vtKey").value }); $("vtKey").value = ""; };
+  $("vtJoin").onclick = function () { send({ cmd: "vt.join" }); };
   $("dlChange").onclick = function () { send({ cmd: "dl.chooseFolder" }); };
   $("dlOpen").onclick = function () { send({ cmd: "dl.folder" }); };
   $("dlPage").onclick = function () { location.href = "downloads.html"; };

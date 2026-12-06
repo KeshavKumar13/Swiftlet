@@ -23,6 +23,10 @@ namespace Swiftlet
         [ScriptIgnore] public string ReplaceTarget;                       // "Replace" chosen: moved over the old file when done
         [ScriptIgnore] public long LastBytes, LastTick;
         [ScriptIgnore] public Action Sync;                                 // re-reads the engine's state
+        [ScriptIgnore] public CoreWebView2 Core;                           // the page that started it
+        [ScriptIgnore] public bool NeedsOk, OkPrompted;                    // SmartScreen is waiting for "Keep"
+        [ScriptIgnore] public int FullSince;
+        public string Sha256, VtLevel, VtStatus, VtLink;                   // VirusTotal result
 
         public bool Active => State == "progress" || State == "paused";
         public bool FileExists => State == "done" && !string.IsNullOrEmpty(Path) && File.Exists(Path);
@@ -103,6 +107,22 @@ namespace Swiftlet
             Changed?.Invoke();
         }
 
+        public static void SaveAndNotify() { Save(); Notify(true); }
+
+        // file types Windows SmartScreen may ask about before they're kept
+        static readonly HashSet<string> Risky = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".exe", ".msi", ".msix", ".msixbundle", ".appx", ".appxbundle", ".bat", ".cmd", ".com", ".scr", ".pif", ".ps1", ".vbs",
+            ".vbe", ".js", ".jse", ".wsf", ".hta", ".jar", ".dll", ".reg", ".lnk", ".cpl", ".msc", ".application", ".appref-ms"
+        };
+        public static bool IsRisky(string name) => Risky.Contains(System.IO.Path.GetExtension(name ?? ""));
+
+        /// <summary>Opens the engine's own download panel, where SmartScreen's "Keep" button is.</summary>
+        public static void Confirm(DownloadItem d)
+        {
+            try { d.Core?.OpenDefaultDownloadDialog(); d.OkPrompted = true; } catch { }
+        }
+
         public static DownloadItem Find(string id) => Items.FirstOrDefault(d => d.Id == id);
 
         static string Unique(string path)
@@ -125,7 +145,7 @@ namespace Swiftlet
         }
 
         /// <summary>Decides where a download goes (asking only if needed) and starts tracking it.</summary>
-        public static void OnDownloadStarting(Form owner, CoreWebView2DownloadStartingEventArgs e, bool isPrivate, Action<DownloadItem> afterStart)
+        public static void OnDownloadStarting(Form owner, CoreWebView2 core, CoreWebView2DownloadStartingEventArgs e, bool isPrivate, Action<DownloadItem> afterStart)
         {
             var st = AppSettings.Current;
             var op = e.DownloadOperation;
@@ -145,12 +165,12 @@ namespace Swiftlet
                     if (mode == "replace" && File.Exists(target)) replace = target;
                     target = Unique(target);
                 }
-                Start(e, op, target, replace, isPrivate, afterStart);
+                Start(e, core, op, target, replace, isPrivate, afterStart);
                 return;
             }
 
             // a question is needed: hold the download until it's answered
-            e.Handled = true; // set before waiting, so the engine never shows its own prompt
+            e.Handled = !IsRisky(name); // set before waiting
             var deferral = e.GetDeferral();
             owner.BeginInvoke((Action)(() =>
             {
@@ -179,19 +199,22 @@ namespace Swiftlet
                         if (pick == 0 && File.Exists(target)) replaceTarget = target;
                         target = Unique(target);
                     }
-                    Start(e, op, target, replaceTarget, isPrivate, afterStart);
+                    Start(e, core, op, target, replaceTarget, isPrivate, afterStart);
                 }
                 catch (Exception ex) { Debug.WriteLine(ex); }
                 finally { deferral.Complete(); }
             }));
         }
 
-        static void Start(CoreWebView2DownloadStartingEventArgs e, CoreWebView2DownloadOperation op, string target, string replaceTarget,
+        static void Start(CoreWebView2DownloadStartingEventArgs e, CoreWebView2 core, CoreWebView2DownloadOperation op, string target, string replaceTarget,
             bool isPrivate, Action<DownloadItem> afterStart)
         {
             e.ResultFilePath = target;
-            e.Handled = true; // Swiftlet shows its own downloads panel
+            // Swiftlet shows its own panel. Programs and scripts also get the engine's panel, because Windows
+            // SmartScreen may ask there whether to keep the file, and the download waits until you answer.
+            e.Handled = !IsRisky(target);
             var d = Track(op, target, replaceTarget, isPrivate);
+            d.Core = core;
             afterStart?.Invoke(d);
         }
 
@@ -248,6 +271,9 @@ namespace Swiftlet
                         }
                         d.Name = System.IO.Path.GetFileName(d.Path);
                         d.Op = null;
+                        d.NeedsOk = false;
+                        var done = d;
+                        Application.OpenForms.Cast<Form>().FirstOrDefault()?.BeginInvoke((Action)(() => VirusTotal.OnFinished(done)));
                         break;
                     case CoreWebView2DownloadState.Interrupted:
                         d.Speed = 0;
@@ -296,6 +322,17 @@ namespace Swiftlet
                             if (got != d.Received) { d.Received = got; Notify(false); }
                             if (d.Total <= 0) d.Total = TotalOf(d.Op);
                             var state = d.Op.State;
+                            // all bytes are in but the file isn't finished: SmartScreen is waiting for "Keep"
+                            if (state == CoreWebView2DownloadState.InProgress && d.Total > 0 && d.Received >= d.Total)
+                            {
+                                if (d.FullSince == 0) d.FullSince = Environment.TickCount;
+                                else if (!d.NeedsOk && Environment.TickCount - d.FullSince > 2500)
+                                {
+                                    d.NeedsOk = true;
+                                    Notify(true);
+                                    if (!d.OkPrompted) Confirm(d);
+                                }
+                            }
                             if (state == CoreWebView2DownloadState.Completed && d.State != "done") d.Sync?.Invoke();
                             else if (state == CoreWebView2DownloadState.Interrupted && d.State == "progress") d.Sync?.Invoke();
                         }
@@ -371,6 +408,7 @@ namespace Swiftlet
             switch (d.State)
             {
                 case "progress":
+                    if (d.NeedsOk) return "Windows SmartScreen is checking this file: click “Keep” in the panel that opened (or Confirm)";
                     string s = d.Total > 0 ? Size(d.Received) + " of " + Size(d.Total) : Size(d.Received);
                     if (d.Speed > 1)
                     {
@@ -383,7 +421,7 @@ namespace Swiftlet
                     }
                     return s;
                 case "paused": return "Paused · " + Size(d.Received) + (d.Total > 0 ? " of " + Size(d.Total) : "") + (d.Error != null ? " · " + d.Error : "");
-                case "done": return d.FileExists ? Size(d.Total) + " · Done" : "Deleted or moved";
+                case "done": return (d.FileExists ? Size(d.Total) + " · Done" : "Deleted or moved") + (d.VtStatus != null ? " · " + d.VtStatus : "");
                 case "cancelled": return "Cancelled";
                 default: return "Failed" + (d.Error != null ? " · " + d.Error : "");
             }
@@ -394,7 +432,8 @@ namespace Swiftlet
         {
             id = d.Id, name = d.Name, url = d.Url, path = d.Path, state = d.State, status = Status(d),
             total = d.Total, received = d.Received, started = d.Started, exists = d.FileExists,
-            canPause = d.State == "progress" && d.Op != null, canResume = d.State == "paused" && d.Op != null
+            canPause = d.State == "progress" && d.Op != null && !d.NeedsOk, canResume = d.State == "paused" && d.Op != null,
+            needsOk = d.NeedsOk, vt = d.VtLevel, vtLink = d.VtLink, vtStatus = d.VtStatus
         }).ToList();
     }
 
@@ -460,7 +499,8 @@ namespace Swiftlet
         List<(string glyph, string action)> Buttons(DownloadItem d)
         {
             var b = new List<(string, string)>();
-            if (d.State == "progress") { b.Add(("", "cancel")); if (d.Op != null) b.Add(("", "pause")); }
+            if (d.State == "progress" && d.NeedsOk) { b.Add(("", "cancel")); b.Add(("\uE73E", "confirm")); }
+            else if (d.State == "progress") { b.Add(("", "cancel")); if (d.Op != null) b.Add(("", "pause")); }
             else if (d.State == "paused") { b.Add(("", "cancel")); if (d.Op != null) b.Add(("", "resume")); }
             else if (d.State == "done" && d.FileExists) b.Add(("", "folder"));
             else if (d.State == "failed" || d.State == "cancelled") b.Add(("", "retry"));
@@ -491,7 +531,8 @@ namespace Swiftlet
                 var r = RowRect(i);
                 if (i == hoverRow && hoverBtn < 0) Theme.Fill(g, Theme.MenuHover, r, S(8));
                 var ir = new Rectangle(r.Left + S(8), r.Top, S(30), r.Height);
-                Color iconColor = d.State == "done" ? Theme.Accent : d.State == "failed" ? Theme.CloseRed : Theme.TextMuted;
+                Color iconColor = d.VtLevel == "bad" || d.State == "failed" ? Theme.CloseRed
+                    : d.VtLevel == "suspicious" ? Color.FromArgb(232, 160, 0) : d.State == "done" ? Theme.Accent : Theme.TextMuted;
                 TextRenderer.DrawText(g, d.State == "failed" ? "" : "", iconFont, ir, iconColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 var btns = Buttons(d);
                 int textRight = r.Right - S(12) - btns.Count * S(32);
@@ -567,6 +608,7 @@ namespace Swiftlet
                 switch (Buttons(d)[b].action)
                 {
                     case "cancel": Downloads.Cancel(d); break;
+                    case "confirm": Downloads.Confirm(d); break;
                     case "pause": Downloads.Pause(d); break;
                     case "resume": Downloads.Resume(d); break;
                     case "folder": Downloads.ShowInFolder(d); Close(); break;

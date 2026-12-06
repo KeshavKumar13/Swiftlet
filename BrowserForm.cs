@@ -135,6 +135,12 @@ namespace Swiftlet
             AppSettings.Changed += OnSettingsChanged;
             Bookmarks.Changed += OnBookmarksChanged;
             Downloads.Changed += OnDownloadsChanged;
+            if (!vtHooked)
+            {
+                vtHooked = true;
+                VirusTotal.Flagged += d => OnVirusTotalResult(d, true);
+                VirusTotal.Skipped += d => OnVirusTotalResult(d, false);
+            }
             AdBlock.Changed += OnAdBlockChanged;
             TorService.Changed += OnAdBlockChanged; // refreshes Settings pages too
             Downloads.Started += OnDownloadStarted;
@@ -281,6 +287,28 @@ namespace Swiftlet
             ParkFocus();
             f.ShowUnder(this, owner.RectangleToScreen(downloadsBtn.Bounds));
             Sounds.Pop();
+        }
+
+        static bool vtHooked;
+
+        /// <summary>A scan found something (warn, offer to delete) or a file was too big to scan (say so).</summary>
+        static void OnVirusTotalResult(DownloadItem d, bool flagged)
+        {
+            var w = AllWindows.FirstOrDefault(x => x == Form.ActiveForm) ?? AllWindows.FirstOrDefault();
+            if (w == null || w.IsDisposed) return;
+            w.BeginInvoke((Action)(() =>
+            {
+                if (!flagged) { w.ShowDownloadsFlyout(); return; } // the panel shows "Not scanned: over the limit"
+                int pick = Msg.Choose(w, "VirusTotal says “" + d.Name + "” is dangerous.\n\n" + d.VtStatus + ".\n\nDelete the file?",
+                    "Dangerous download", MessageBoxIcon.Warning, "Delete file", "View report", "Keep it");
+                if (pick == 0)
+                {
+                    try { File.Delete(d.Path); } catch { }
+                    d.VtStatus = "Deleted (VirusTotal flagged it)";
+                    Downloads.SaveAndNotify();
+                }
+                else if (pick == 1 && !string.IsNullOrEmpty(d.VtLink)) w.AddTab(d.VtLink, true);
+            }));
         }
 
         void RetryDownload(DownloadItem d)
@@ -1076,7 +1104,7 @@ namespace Swiftlet
             {
                 // a tab opened only to download (a link with target=_blank, or Retry) closes itself, like Chrome
                 bool blank = string.IsNullOrEmpty(core.Source) || core.Source == "about:blank";
-                Downloads.OnDownloadStarting(this, e, isPrivate, d =>
+                Downloads.OnDownloadStarting(this, core, e, isPrivate, d =>
                 {
                     tab.Navigating = null;
                     if (tab == Current) UpdateChrome();
@@ -1110,6 +1138,8 @@ namespace Swiftlet
             {
                 core.Settings.IsPasswordAutosaveEnabled = false; // Swiftlet's own encrypted vault handles passwords
                 core.Settings.IsGeneralAutofillEnabled = !isPrivate && st.Autofill;
+                // Microsoft Defender SmartScreen for downloads and sites (set by name: older engines don't have it)
+                typeof(CoreWebView2Settings).GetProperty("IsReputationCheckingRequired")?.SetValue(core.Settings, st.SmartScreen);
             }
             catch { }
             try
@@ -1731,6 +1761,7 @@ namespace Swiftlet
                 backupFolder = Backup.Folder,
                 canRestore = CanRestoreLastSession,
                 downloadFolder = Downloads.Folder,
+                vt = new { hasKey = VirusTotal.HasKey },
                 adblock = new
                 {
                     status = AdBlock.Status, domains = AdBlock.DomainCount, blocked = AdBlock.TotalBlocked,
@@ -1809,6 +1840,7 @@ namespace Swiftlet
                     break;
                 case "dl.list": PostDownloads(core); break;
                 case "dl.open": case "dl.show": case "dl.pause": case "dl.resume": case "dl.cancel": case "dl.remove": case "dl.retry":
+                case "dl.scan": case "dl.confirm": case "dl.report":
                 {
                     var d = Downloads.Find(Str(m, "id"));
                     if (d == null) break;
@@ -1818,6 +1850,9 @@ namespace Swiftlet
                     else if (cmd == "dl.resume") Downloads.Resume(d);
                     else if (cmd == "dl.cancel") Downloads.Cancel(d);
                     else if (cmd == "dl.remove") Downloads.Remove(d);
+                    else if (cmd == "dl.scan") { if (VirusTotal.HasKey) VirusTotal.Scan(d); else OpenSingleton(AppEnv.SettingsUrl + "#virustotal"); }
+                    else if (cmd == "dl.confirm") Downloads.Confirm(d);
+                    else if (cmd == "dl.report") { if (!string.IsNullOrEmpty(d.VtLink)) AddTab(d.VtLink, true); }
                     else RetryDownload(d);
                     break;
                 }
@@ -1840,6 +1875,12 @@ namespace Swiftlet
                 case "tor.open": OpenTorWindow(); break;
                 case "tor.stop": TorService.Stop(); OnAdBlockChanged(); break;
                 case "tor.newid": _ = TorService.NewIdentityAsync(); break;
+                case "vt.key":
+                    try { VirusTotal.SetKey(Str(m, "key")); } catch { }
+                    if (VirusTotal.HasKey && !AppSettings.Current.VtEnabled) AppSettings.Current.VtEnabled = true;
+                    AppSettings.Save();
+                    break;
+                case "vt.join": AddTab("https://www.virustotal.com/gui/join-us", true); break;
                 case "session.restore":
                     RestoreLastSession();
                     break;
@@ -2529,7 +2570,11 @@ namespace Swiftlet
             base.OnShown(e);
             BrowserTab toSelect = null;
             if (initialTabs != null) toSelect = AddSessionTabs(initialTabs);
-            else if (restoreSession && AppSettings.Current.StartupMode == "continue") toSelect = RestoreLastSession(fromStartup: true);
+            else if (restoreSession && (AppSettings.Current.StartupMode == "continue" || restoreOnce))
+            {
+                restoreOnce = false;
+                toSelect = RestoreLastSession(fromStartup: true);
+            }
             if (startUrl != null) toSelect = AddTab(NormalizeInput(startUrl) ?? AppEnv.NewTabUrl, false);
             if (tabStrip.Tabs.Count == 0)
                 toSelect = AddTab(restoreSession && AppSettings.Current.StartupMode == "home" ? AppSettings.Current.HomeUrl : AppEnv.NewTabUrl, false);
@@ -2584,10 +2629,18 @@ namespace Swiftlet
         bool windowClosing;
 
         /// <summary>Called once when Swiftlet starts, before the first window.</summary>
+        static bool restoreOnce; // Swiftlet restarted itself (update): bring the tabs back whatever the startup setting
+
         public static void RotateSession()
         {
             try
             {
+                string flag = Path.Combine(AppEnv.DataDir, "restore-session-next-start");
+                if (File.Exists(flag))
+                {
+                    restoreOnce = (DateTime.Now - File.GetLastWriteTime(flag)).TotalMinutes < 30;
+                    File.Delete(flag);
+                }
                 if (File.Exists(SessionFile) && File.ReadAllLines(SessionFile).Any(l => l.Trim().Length > 0 && !l.StartsWith("#")))
                     File.Copy(SessionFile, LastSessionFile, true);
             }

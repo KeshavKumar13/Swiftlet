@@ -35,6 +35,10 @@ namespace Swiftlet
         public bool AskWhereToSave { get; set; } = false;
         public string DownloadConflict { get; set; } = "ask"; // ask, rename (keep both), replace
         public bool ShowDownloadsPanel { get; set; } = true;
+        public bool SmartScreen { get; set; } = true;          // Microsoft Defender SmartScreen checks
+        public bool VtEnabled { get; set; } = false;           // scan finished downloads with VirusTotal
+        public bool VtUpload { get; set; } = true;             // upload files VirusTotal hasn't seen
+        public int VtMaxMB { get; set; } = 32;
 
         // ad blocker
         public bool AdBlockEnabled { get; set; } = true;
@@ -1201,6 +1205,7 @@ namespace Swiftlet
                 {
                     UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
                 });
+                MarkRestoreSession();
                 Application.Exit();
                 return;
             }
@@ -1231,12 +1236,20 @@ namespace Swiftlet
             {
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
             });
+            MarkRestoreSession();
             Application.Exit();
         }
 
         /// <summary>Restart Swiftlet (used when a setting needs a fresh engine).</summary>
+        /// <summary>The next start reopens the tabs that were open (Swiftlet is closing for an update or restart).</summary>
+        public static void MarkRestoreSession()
+        {
+            try { File.WriteAllText(Path.Combine(AppEnv.DataDir, "restore-session-next-start"), DateTime.Now.ToString("o")); } catch { }
+        }
+
         public static void Restart()
         {
+            MarkRestoreSession();
             string exe = Application.ExecutablePath;
             Process.Start(new ProcessStartInfo("cmd.exe", "/c timeout /t 2 /nobreak >nul & start \"\" \"" + exe + "\"")
             {
