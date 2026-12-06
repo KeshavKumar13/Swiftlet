@@ -29,6 +29,24 @@ namespace Swiftlet
         public bool ShowAllBookmarksButton { get; set; } = true;
         public string StartupMode { get; set; } = "newtab";   // newtab, continue (restore last session), home
         public bool UiSounds { get; set; } = true;            // soft sounds when menus and messages open
+
+        // downloads
+        public string DownloadFolder { get; set; } = "";       // empty = the Windows Downloads folder
+        public bool AskWhereToSave { get; set; } = false;
+        public string DownloadConflict { get; set; } = "ask"; // ask, rename (keep both), replace
+        public bool ShowDownloadsPanel { get; set; } = true;
+
+        // built-in YouTube tools
+        public bool YtEnabled { get; set; } = false;
+        public string YtQuality { get; set; } = "auto";      // auto, max, hd2160, hd1440, hd1080, hd720, large (480p), medium (360p)
+        public double YtSpeed { get; set; } = 1.0;
+        public int YtVolume { get; set; } = -1;              // -1 = leave as is
+        public bool YtTheater { get; set; } = false;
+        public bool YtSkipAds { get; set; } = true;
+        public bool YtNoAutoplay { get; set; } = false;
+        public bool YtWheelVolume { get; set; } = true;
+        public bool YtHideShorts { get; set; } = false;
+        public bool YtHideEndCards { get; set; } = false;
         public bool SavePasswords { get; set; } = true;
         public bool Autofill { get; set; } = true;
         public string UpdateRepo { get; set; } = "";           // GitHub "owner/repo"; empty = the repo this build came from

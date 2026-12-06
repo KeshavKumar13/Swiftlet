@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Downloads</title>
+<link rel="icon" href="logo.png">
+<style>
+  :root { --page:#f8fafd; --fg:#1f1f1f; --muted:#5f6368; --card:#fff; --border:#e3e6ea; --hover:#f1f3f4; --accent:#0b57d0; --search:#e9eef6; --track:#e3e6ea; --red:#c5221f; }
+  :root.dark { --page:#1f1f1f; --fg:#e3e3e3; --muted:#9aa0a6; --card:#2b2c2f; --border:#3c3d40; --hover:#35363a; --accent:#a8c7fa; --search:#303134; --track:#44464b; --red:#f28b82; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; background: var(--page); color: var(--fg); }
+  header { position: sticky; top: 0; z-index: 2; background: var(--page); display: flex; align-items: center; gap: 24px; padding: 14px 28px; border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 22px; font-weight: 500; margin: 0; min-width: 160px; display: flex; align-items: center; gap: 12px; }
+  header h1 img { width: 30px; height: 30px; }
+  .search { flex: 1; max-width: 560px; height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 18px; border-radius: 22px; background: var(--search); }
+  .search:focus-within { background: var(--card); box-shadow: 0 1px 6px rgba(32,33,36,.2); }
+  .search svg { width: 20px; height: 20px; fill: var(--muted); flex: none; }
+  .search input { flex: 1; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; font-size: 15px; }
+  .btn { border: 1px solid var(--border); background: var(--card); color: var(--accent); border-radius: 18px; padding: 8px 16px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { background: var(--hover); }
+  .actions { display: flex; gap: 8px; margin-left: auto; }
+  main { max-width: 860px; margin: 22px auto 60px; padding: 0 20px; }
+  .where { color: var(--muted); font-size: 13px; margin: 0 4px 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .where a { color: var(--accent); cursor: pointer; text-decoration: none; }
+  .where a:hover { text-decoration: underline; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+  .item { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-top: 1px solid var(--border); }
+  .item:first-child { border-top: 0; }
+  .item:hover { background: var(--hover); }
+  .icon { width: 36px; height: 36px; border-radius: 10px; background: var(--search); display: grid; place-items: center; flex: none; font-size: 11px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .3px; overflow: hidden; }
+  .icon.failed { color: var(--red); }
+  .info { flex: 1; min-width: 0; }
+  .name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .name a { color: inherit; text-decoration: none; cursor: pointer; }
+  .name a:hover { text-decoration: underline; }
+  .gone .name, .cancelled .name { color: var(--muted); text-decoration: line-through; }
+  .url { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .status { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .failed .status { color: var(--red); }
+  .bar { height: 4px; border-radius: 2px; background: var(--track); margin-top: 7px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width .3s; }
+  .paused .bar i { background: var(--muted); }
+  .bar.indet i { width: 30% !important; animation: slide 1.2s infinite ease-in-out; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  .btns { display: flex; gap: 6px; flex: none; }
+  .ib { border: 0; background: transparent; color: var(--fg); height: 32px; padding: 0 12px; border-radius: 16px; cursor: pointer; font: inherit; font-size: 13px; }
+  .ib:hover { background: var(--border); }
+  .ib.primary { color: var(--accent); }
+  .x { width: 32px; padding: 0; font-size: 18px; color: var(--muted); }
+  .empty { text-align: center; color: var(--muted); margin-top: 80px; font-size: 15px; }
+</style>
+</head>
+<body>
+<header>
+  <h1><img src="logo.png" alt="">Downloads</h1>
+  <label class="search">
+    <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+    <input id="q" placeholder="Search downloads" autofocus>
+  </label>
+  <div class="actions">
+    <button class="btn" id="openFolder">Open folder</button>
+    <button class="btn" id="clear">Clear list</button>
+  </div>
+</header>
+<main>
+  <div class="where">Files are saved to <b id="folder"></b> · <a id="change">Change download settings</a></div>
+  <div id="list"><div class="empty">Loading…</div></div>
+</main>
+
+<script>
+(function () {
+  var items = [];
+  var $ = function (id) { return document.getElementById(id); };
+  var send = function (m) { if (window.chrome && chrome.webview) chrome.webview.postMessage(m); };
+  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+  var ext = function (n) { var m = /\.([a-z0-9]{1,5})$/i.exec(n || ""); return m ? m[1] : "file"; };
+
+  function render() {
+    var q = $("q").value.trim().toLowerCase();
+    var list = items.filter(function (d) { return !q || (d.name || "").toLowerCase().indexOf(q) >= 0 || (d.url || "").toLowerCase().indexOf(q) >= 0; });
+    if (!list.length) { $("list").innerHTML = '<div class="empty">' + (items.length ? "No downloads match your search" : "Files you download appear here") + "</div>"; return; }
+    var html = '<div class="card">';
+    list.forEach(function (d) {
+      var cls = d.state + (d.state === "done" && !d.exists ? " gone" : "");
+      var active = d.state === "progress" || d.state === "paused";
+      var pct = d.total > 0 ? Math.min(100, d.received * 100 / d.total) : 0;
+      html += '<div class="item ' + cls + '" data-id="' + d.id + '">' +
+        '<div class="icon ' + (d.state === "failed" ? "failed" : "") + '">' + esc(ext(d.name)) + '</div>' +
+        '<div class="info"><div class="name">' + (d.exists ? '<a data-a="open">' + esc(d.name) + '</a>' : esc(d.name)) + '</div>' +
+        '<div class="url" title="">' + esc(d.url) + '</div>' +
+        (active ? '<div class="bar' + (d.total > 0 ? "" : " indet") + '"><i style="width:' + pct + '%"></i></div>' : "") +
+        '<div class="status">' + esc(d.status) + '</div></div><div class="btns">' +
+        (d.exists ? '<button class="ib primary" data-a="open">Open</button><button class="ib" data-a="show">Show in folder</button>' : "") +
+        (d.canPause ? '<button class="ib" data-a="pause">Pause</button>' : "") +
+        (d.canResume ? '<button class="ib primary" data-a="resume">Resume</button>' : "") +
+        (active ? '<button class="ib" data-a="cancel">Cancel</button>' : "") +
+        (d.state === "failed" || d.state === "cancelled" || (d.state === "done" && !d.exists) ? '<button class="ib primary" data-a="retry">Retry</button>' : "") +
+        (!active ? '<button class="ib x" data-a="remove" aria-label="Remove from list">×</button>' : "") +
+        '</div></div>';
+    });
+    $("list").innerHTML = html + "</div>";
+  }
+
+  $("list").addEventListener("click", function (e) {
+    var a = e.target.closest("[data-a]"); if (!a) return;
+    var row = a.closest(".item"); if (!row) return;
+    send({ cmd: "dl." + a.getAttribute("data-a"), id: row.getAttribute("data-id") });
+  });
+  $("q").oninput = render;
+  $("openFolder").onclick = function () { send({ cmd: "dl.folder" }); };
+  $("clear").onclick = function () { send({ cmd: "dl.clear" }); };
+  $("change").onclick = function () { location.href = "settings.html#downloads"; };
+
+  var mq = window.matchMedia("(prefers-color-scheme: dark)");
+  document.documentElement.classList.toggle("dark", mq.matches);
+  if (window.chrome && chrome.webview) {
+    chrome.webview.addEventListener("message", function (e) {
+      var m = e.data || {};
+      if (m.type === "init") { document.documentElement.classList.toggle("dark", !!m.dark); if (m.downloadFolder) $("folder").textContent = m.downloadFolder; }
+      if (m.type === "dl.list") { items = m.items || []; if (m.folder) $("folder").textContent = m.folder; render(); }
+    });
+    send({ cmd: "init" });
+    send({ cmd: "dl.list" });
+  }
+})();
+</script>
+</body>
+</html>

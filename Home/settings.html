@@ -56,6 +56,8 @@
   .checks { display: flex; flex-wrap: wrap; gap: 10px 22px; padding: 2px 20px 16px; font-size: 14px; }
   .checks label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
   .checks input, .radio input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .yt.off { opacity: .45; pointer-events: none; }
+  .yt .item:first-child { border-top: 1px solid var(--border); }
   .path { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   code { font-family: Consolas, monospace; font-size: 12.5px; }
@@ -71,6 +73,8 @@
     <a href="#autofill">Passwords &amp; autofill</a>
     <a href="#bookmarks">Bookmarks</a>
     <a href="#import">Import &amp; export</a>
+    <a href="#downloads">Downloads</a>
+    <a href="#youtube">YouTube</a>
     <a href="#backup">Backup &amp; restore</a>
     <a href="#privacy">Privacy</a>
     <a href="#updates">Updates</a>
@@ -205,6 +209,101 @@
         </div>
       </div>
       <div class="notice" id="importStatus"></div>
+    </section>
+
+    <section id="downloads">
+      <h2>Downloads</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Location</div><div class="sub path" id="dlFolder"></div></div>
+          <div class="btns"><button class="btn" id="dlChange">Change…</button><button class="btn" id="dlOpen">Open</button></div>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Always ask where to save files</div><div class="sub">Shows a “Save as” window for every download</div></div>
+          <label class="switch"><input type="checkbox" id="dlAsk"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">If a file with the same name already exists</div></div>
+          <select id="dlConflict">
+            <option value="ask">Ask me</option>
+            <option value="rename">Keep both (add a number)</option>
+            <option value="replace">Replace the old file</option>
+          </select>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Show the downloads panel when a download starts</div></div>
+          <label class="switch"><input type="checkbox" id="dlPanel"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">All downloads</div><div class="sub">Pause, resume, retry, open or show files in their folder</div></div>
+          <button class="btn" id="dlPage">Open Downloads</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="youtube">
+      <h2>YouTube</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">YouTube tools</div>
+            <div class="sub">Built-in versions of the most-used “Enhancer for YouTube” features. If you also use that extension, turn one of them off so they don't fight each other.</div></div>
+          <label class="switch"><input type="checkbox" id="ytOn"><span></span></label>
+        </div>
+        <div class="yt">
+        <div class="item">
+          <div class="text"><div class="label">Video quality</div><div class="sub">Used when a video starts</div></div>
+          <select id="ytQuality">
+            <option value="auto">Auto (YouTube decides)</option>
+            <option value="max">Highest available</option>
+            <option value="hd2160">2160p (4K)</option>
+            <option value="hd1440">1440p</option>
+            <option value="hd1080">1080p</option>
+            <option value="hd720">720p</option>
+            <option value="large">480p</option>
+            <option value="medium">360p</option>
+          </select>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Playback speed</div></div>
+          <select id="ytSpeed">
+            <option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1">Normal</option>
+            <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option>
+            <option value="2">2×</option><option value="2.5">2.5×</option><option value="3">3×</option>
+          </select>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Volume</div><div class="sub">Set when a video starts</div></div>
+          <select id="ytVolume">
+            <option value="-1">Don't change</option><option value="10">10%</option><option value="25">25%</option>
+            <option value="50">50%</option><option value="75">75%</option><option value="100">100%</option>
+          </select>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Skip ads</div><div class="sub">Clicks “Skip”, fast-forwards video ads and closes banner ads</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtSkipAds"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Theater mode</div><div class="sub">Open videos in the wide player</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtTheater"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Turn off autoplay</div><div class="sub">Don't start the next video by itself</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtNoAutoplay"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Change volume with the mouse wheel</div><div class="sub">Scroll over the video</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtWheelVolume"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Hide Shorts</div><div class="sub">From the home page, search results and the side menu</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtHideShorts"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Hide end-screen cards</div><div class="sub">The video suggestions that cover the last seconds</div></div>
+          <label class="switch"><input type="checkbox" data-yt="YtHideEndCards"><span></span></label>
+        </div>
+        </div>
+      </div>
     </section>
 
     <section id="backup">
@@ -366,6 +465,19 @@
     $("restoreSub").textContent = m.canRestore
       ? "Reopen the tabs and windows from the last time Swiftlet was open. Also in the ⋯ menu."
       : "Nothing to restore: the previous session is already open or there isn't one yet.";
+    $("dlFolder").textContent = m.downloadFolder || "";
+    $("dlAsk").checked = !!s.AskWhereToSave;
+    $("dlConflict").value = s.DownloadConflict || "ask";
+    $("dlPanel").checked = s.ShowDownloadsPanel !== false;
+    $("dlConflict").disabled = !!s.AskWhereToSave;
+    $("ytOn").checked = !!s.YtEnabled;
+    $("ytQuality").value = s.YtQuality || "auto";
+    $("ytSpeed").value = String(s.YtSpeed || 1);
+    if (!$("ytSpeed").value) $("ytSpeed").value = "1";
+    $("ytVolume").value = String(s.YtVolume == null ? -1 : s.YtVolume);
+    if (!$("ytVolume").value) $("ytVolume").value = "-1";
+    Array.prototype.forEach.call(document.querySelectorAll("[data-yt]"), function (c) { c.checked = !!s[c.getAttribute("data-yt")]; });
+    document.querySelector(".yt").classList.toggle("off", !s.YtEnabled);
     $("bkAuto").checked = s.AutoBackup;
     $("bkEvery").value = String(s.BackupIntervalHours || 24);
     if (!$("bkEvery").value) { var o = document.createElement("option"); o.value = s.BackupIntervalHours; o.textContent = "Every " + s.BackupIntervalHours + " hours"; $("bkEvery").appendChild(o); $("bkEvery").value = String(s.BackupIntervalHours); }
@@ -439,6 +551,19 @@
     r.onchange = function () { if (this.checked) { s.StartupMode = this.value; save(); } };
   });
   $("restoreSession").onclick = function () { this.disabled = true; send({ cmd: "session.restore" }); };
+  $("dlChange").onclick = function () { send({ cmd: "dl.chooseFolder" }); };
+  $("dlOpen").onclick = function () { send({ cmd: "dl.folder" }); };
+  $("dlPage").onclick = function () { location.href = "downloads.html"; };
+  $("dlAsk").onchange = function () { s.AskWhereToSave = this.checked; $("dlConflict").disabled = this.checked; save(); };
+  $("dlConflict").onchange = function () { s.DownloadConflict = this.value; save(); };
+  $("dlPanel").onchange = function () { s.ShowDownloadsPanel = this.checked; save(); };
+  $("ytOn").onchange = function () { s.YtEnabled = this.checked; document.querySelector(".yt").classList.toggle("off", !this.checked); save(); };
+  $("ytQuality").onchange = function () { s.YtQuality = this.value; save(); };
+  $("ytSpeed").onchange = function () { s.YtSpeed = parseFloat(this.value); save(); };
+  $("ytVolume").onchange = function () { s.YtVolume = parseInt(this.value, 10); save(); };
+  Array.prototype.forEach.call(document.querySelectorAll("[data-yt]"), function (c) {
+    c.onchange = function () { s[this.getAttribute("data-yt")] = this.checked; save(); };
+  });
   $("bkAuto").onchange = function () { s.AutoBackup = this.checked; $("bkEvery").disabled = $("bkKeep").disabled = !this.checked; save(); };
   $("bkEvery").onchange = function () { s.BackupIntervalHours = parseInt(this.value, 10); save(); };
   $("bkKeep").onchange = function () { s.BackupKeep = parseInt(this.value, 10); save(); };

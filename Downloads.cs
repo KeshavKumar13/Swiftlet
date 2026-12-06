@@ -1,0 +1,555 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+
+namespace Swiftlet
+{
+    class DownloadItem
+    {
+        public string Id = Guid.NewGuid().ToString("N");
+        public string Url, Path, Name, Mime, State = "progress", Error;   // State: progress, paused, done, failed, cancelled
+        public long Total, Received, Started, Finished;
+        public double Speed;                                               // bytes per second
+        [ScriptIgnore] public bool Private;
+        [ScriptIgnore] public CoreWebView2DownloadOperation Op;
+        [ScriptIgnore] public string ReplaceTarget;                       // "Replace" chosen: moved over the old file when done
+        [ScriptIgnore] public long LastBytes, LastTick;
+
+        public bool Active => State == "progress" || State == "paused";
+        public bool FileExists => State == "done" && !string.IsNullOrEmpty(Path) && File.Exists(Path);
+    }
+
+    /// <summary>
+    /// Swiftlet's download manager: where files go, what happens when a file already exists, progress,
+    /// pause/resume/cancel/retry, and the list shown in the downloads panel and on the Downloads page.
+    /// </summary>
+    static class Downloads
+    {
+        public static readonly List<DownloadItem> Items = Load();
+        public static event Action Changed;
+        public static event Action<DownloadItem> Started;
+
+        static string ListFile => System.IO.Path.Combine(AppEnv.DataDir, "downloads.json");
+        static long Now => (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+
+        [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
+
+        public static string DefaultFolder
+        {
+            get
+            {
+                try
+                {
+                    if (SHGetKnownFolderPath(new Guid("374DE290-123F-4565-9164-39C4925E467B"), 0, IntPtr.Zero, out IntPtr p) == 0)
+                    {
+                        string s = Marshal.PtrToStringUni(p);
+                        Marshal.FreeCoTaskMem(p);
+                        if (!string.IsNullOrEmpty(s)) return s;
+                    }
+                }
+                catch { }
+                return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            }
+        }
+
+        public static string Folder
+        {
+            get
+            {
+                string f = AppSettings.Current.DownloadFolder;
+                return string.IsNullOrWhiteSpace(f) ? DefaultFolder : f.Trim();
+            }
+        }
+
+        static List<DownloadItem> Load()
+        {
+            try
+            {
+                if (File.Exists(ListFile))
+                {
+                    var list = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<List<DownloadItem>>(File.ReadAllText(ListFile)) ?? new List<DownloadItem>();
+                    foreach (var d in list.Where(d => d.Active)) { d.State = "failed"; d.Error = "Interrupted when Swiftlet closed"; }
+                    return list;
+                }
+            }
+            catch { }
+            return new List<DownloadItem>();
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                var keep = Items.Where(d => !d.Private).Take(300).ToList();
+                File.WriteAllText(ListFile, new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(keep));
+            }
+            catch { }
+        }
+
+        static DateTime lastNotify;
+        static void Notify(bool force)
+        {
+            if (!force && (DateTime.Now - lastNotify).TotalMilliseconds < 250) return;
+            lastNotify = DateTime.Now;
+            Changed?.Invoke();
+        }
+
+        public static DownloadItem Find(string id) => Items.FirstOrDefault(d => d.Id == id);
+
+        static string Unique(string path)
+        {
+            if (!File.Exists(path)) return path;
+            string dir = System.IO.Path.GetDirectoryName(path), name = System.IO.Path.GetFileNameWithoutExtension(path), ext = System.IO.Path.GetExtension(path);
+            for (int i = 1; i < 10000; i++)
+            {
+                string p = System.IO.Path.Combine(dir, name + " (" + i + ")" + ext);
+                if (!File.Exists(p)) return p;
+            }
+            return path;
+        }
+
+        static string CleanName(string name)
+        {
+            foreach (var c in System.IO.Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+            name = name.Trim().TrimEnd('.');
+            return string.IsNullOrEmpty(name) ? "download" : name;
+        }
+
+        /// <summary>Decides where a download goes (asking if needed) and starts tracking it.</summary>
+        public static void OnDownloadStarting(Form owner, CoreWebView2DownloadStartingEventArgs e, bool isPrivate, Action afterStart)
+        {
+            var st = AppSettings.Current;
+            var op = e.DownloadOperation;
+            string name = CleanName(System.IO.Path.GetFileName(e.ResultFilePath ?? "") ?? "download");
+            string folder = Folder;
+            var deferral = e.GetDeferral();
+            owner.BeginInvoke((Action)(() =>
+            {
+                string replaceTarget = null;
+                try
+                {
+                    string target;
+                    if (st.AskWhereToSave)
+                    {
+                        using (var dlg = new SaveFileDialog
+                        {
+                            FileName = name, InitialDirectory = Directory.Exists(folder) ? folder : DefaultFolder,
+                            Title = "Save as", OverwritePrompt = true, AddExtension = true,
+                            Filter = (System.IO.Path.GetExtension(name).Length > 0 ? System.IO.Path.GetExtension(name).TrimStart('.').ToUpperInvariant() + " file|*" + System.IO.Path.GetExtension(name) + "|" : "") + "All files|*.*"
+                        })
+                        {
+                            if (dlg.ShowDialog(owner) != DialogResult.OK) { e.Cancel = true; return; }
+                            target = dlg.FileName;
+                            if (File.Exists(target)) { replaceTarget = target; target = Unique(target); } // already confirmed by the dialog
+                        }
+                    }
+                    else
+                    {
+                        Directory.CreateDirectory(folder);
+                        target = System.IO.Path.Combine(folder, name);
+                        if (File.Exists(target) || Items.Any(d => d.Active && string.Equals(d.Path, target, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            string mode = st.DownloadConflict ?? "ask";
+                            if (mode == "ask")
+                            {
+                                int pick = Msg.Choose(owner, "“" + name + "” is already in " + folder + ".\n\nReplace it, or keep both files?",
+                                    "File already exists", MessageBoxIcon.Question, "Replace", "Keep both", "Cancel");
+                                mode = pick == 0 ? "replace" : pick == 1 ? "rename" : "cancel";
+                            }
+                            if (mode == "cancel") { e.Cancel = true; return; }
+                            if (mode == "replace" && File.Exists(target)) { replaceTarget = target; target = Unique(target); }
+                            else target = Unique(target);
+                        }
+                    }
+                    e.ResultFilePath = target;
+                    e.Handled = true; // Swiftlet shows its own downloads panel
+                    Track(op, target, replaceTarget, isPrivate);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine(ex);
+                }
+                finally
+                {
+                    deferral.Complete();
+                    afterStart?.Invoke();
+                }
+            }));
+        }
+
+        /// <summary>Expected size, or 0 when unknown (works whatever numeric type the SDK uses).</summary>
+        static long TotalOf(CoreWebView2DownloadOperation op)
+        {
+            try { object v = op.TotalBytesToReceive; return v == null ? 0 : Math.Max(0, Convert.ToInt64(v)); }
+            catch { return 0; }
+        }
+
+        static void Track(CoreWebView2DownloadOperation op, string target, string replaceTarget, bool isPrivate)
+        {
+            var d = new DownloadItem
+            {
+                Url = op.Uri, Path = target, Name = System.IO.Path.GetFileName(replaceTarget ?? target), Mime = op.MimeType,
+                Total = TotalOf(op), Started = Now, Private = isPrivate, Op = op,
+                ReplaceTarget = replaceTarget, LastTick = Environment.TickCount
+            };
+            Items.Insert(0, d);
+            op.BytesReceivedChanged += (s, a) =>
+            {
+                d.Received = op.BytesReceived;
+                if (d.Total <= 0) d.Total = TotalOf(op);
+                int tick = Environment.TickCount;
+                if (tick - d.LastTick >= 700)
+                {
+                    double inst = (d.Received - d.LastBytes) * 1000.0 / Math.Max(1, tick - d.LastTick);
+                    d.Speed = d.Speed <= 0 ? inst : d.Speed * 0.6 + inst * 0.4;
+                    d.LastBytes = d.Received;
+                    d.LastTick = tick;
+                }
+                Notify(false);
+            };
+            op.StateChanged += (s, a) =>
+            {
+                switch (op.State)
+                {
+                    case CoreWebView2DownloadState.Completed:
+                        d.State = "done";
+                        d.Path = op.ResultFilePath;
+                        d.Received = op.BytesReceived;
+                        if (d.Total <= 0) d.Total = d.Received;
+                        d.Finished = Now;
+                        d.Speed = 0;
+                        if (d.ReplaceTarget != null)
+                        {
+                            try
+                            {
+                                File.Delete(d.ReplaceTarget);
+                                File.Move(d.Path, d.ReplaceTarget);
+                                d.Path = d.ReplaceTarget;
+                            }
+                            catch { }
+                        }
+                        d.Name = System.IO.Path.GetFileName(d.Path);
+                        d.Op = null;
+                        break;
+                    case CoreWebView2DownloadState.Interrupted:
+                        d.Speed = 0;
+                        if (op.InterruptReason == CoreWebView2DownloadInterruptReason.UserPaused) d.State = "paused";
+                        else if (op.InterruptReason == CoreWebView2DownloadInterruptReason.UserCanceled) { d.State = "cancelled"; d.Op = null; }
+                        else
+                        {
+                            d.State = op.CanResume ? "paused" : "failed";
+                            d.Error = Friendly(op.InterruptReason.ToString());
+                            if (!op.CanResume) d.Op = null;
+                        }
+                        break;
+                    default:
+                        d.State = "progress";
+                        d.Error = null;
+                        break;
+                }
+                Save();
+                Notify(true);
+            };
+            Save();
+            Notify(true);
+            Started?.Invoke(d);
+        }
+
+        static string Friendly(string reason)
+        {
+            if (reason.StartsWith("Network")) return "Network problem";
+            if (reason.StartsWith("Server")) return "Server problem";
+            if (reason == "FileNoSpace") return "Disk full";
+            if (reason == "FileAccessDenied") return "Can't save to that folder";
+            if (reason == "FileMalicious" || reason == "FileSecurityCheckFailed") return "Blocked: may be harmful";
+            if (reason == "FileBlockedByPolicy") return "Blocked by policy";
+            if (reason.StartsWith("File")) return "File problem";
+            return reason;
+        }
+
+        // ------------------------------------------------------------------ actions
+
+        public static void Pause(DownloadItem d) { try { d.Op?.Pause(); } catch { } }
+        public static void Resume(DownloadItem d) { try { d.Op?.Resume(); } catch { } }
+        public static void Cancel(DownloadItem d)
+        {
+            try { if (d.Op != null) d.Op.Cancel(); else { d.State = "cancelled"; Save(); Notify(true); } } catch { }
+        }
+
+        public static void Open(DownloadItem d)
+        {
+            if (d.FileExists) try { Process.Start(new ProcessStartInfo(d.Path) { UseShellExecute = true }); } catch { }
+        }
+
+        public static void ShowInFolder(DownloadItem d)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(d.Path) && File.Exists(d.Path)) Process.Start("explorer.exe", "/select,\"" + d.Path + "\"");
+                else Process.Start("explorer.exe", "\"" + Folder + "\"");
+            }
+            catch { }
+        }
+
+        public static void Remove(DownloadItem d)
+        {
+            if (d.Active) Cancel(d);
+            Items.Remove(d);
+            Save();
+            Notify(true);
+        }
+
+        public static void ClearFinished()
+        {
+            Items.RemoveAll(d => !d.Active);
+            Save();
+            Notify(true);
+        }
+
+        public static string Size(long b)
+        {
+            if (b < 1024) return b + " B";
+            if (b < 1024 * 1024) return (b / 1024.0).ToString("0.#") + " KB";
+            if (b < 1024L * 1024 * 1024) return (b / 1048576.0).ToString("0.#") + " MB";
+            return (b / 1073741824.0).ToString("0.##") + " GB";
+        }
+
+        public static string Status(DownloadItem d)
+        {
+            switch (d.State)
+            {
+                case "progress":
+                    string s = d.Total > 0 ? Size(d.Received) + " of " + Size(d.Total) : Size(d.Received);
+                    if (d.Speed > 1)
+                    {
+                        s += " · " + Size((long)d.Speed) + "/s";
+                        if (d.Total > d.Received)
+                        {
+                            double secs = (d.Total - d.Received) / d.Speed;
+                            s += " · " + (secs < 60 ? Math.Ceiling(secs) + " s left" : secs < 3600 ? Math.Ceiling(secs / 60) + " min left" : (secs / 3600).ToString("0.#") + " h left");
+                        }
+                    }
+                    return s;
+                case "paused": return "Paused · " + Size(d.Received) + (d.Total > 0 ? " of " + Size(d.Total) : "") + (d.Error != null ? " · " + d.Error : "");
+                case "done": return d.FileExists ? Size(d.Total) + " · Done" : "Deleted or moved";
+                case "cancelled": return "Cancelled";
+                default: return "Failed" + (d.Error != null ? " · " + d.Error : "");
+            }
+        }
+
+        /// <summary>The list as sent to the Downloads page.</summary>
+        public static object ToPage(bool includePrivate) => Items.Where(d => includePrivate || !d.Private).Select(d => new
+        {
+            id = d.Id, name = d.Name, url = d.Url, path = d.Path, state = d.State, status = Status(d),
+            total = d.Total, received = d.Received, started = d.Started, exists = d.FileExists,
+            canPause = d.State == "progress" && d.Op != null, canResume = d.State == "paused" && d.Op != null
+        }).ToList();
+    }
+
+    /// <summary>The downloads panel under the toolbar button (like Firefox's and Chrome's).</summary>
+    class DownloadsFlyout : Form
+    {
+        readonly Font nameFont = new Font("Segoe UI", 9.5f), smallFont = new Font("Segoe UI", 8.25f), iconFont = Theme.Icons(13f), btnFont = Theme.Icons(10f);
+        readonly Timer refresh = new Timer { Interval = 300 };
+        List<DownloadItem> rows = new List<DownloadItem>();
+        int hoverRow = -1, hoverBtn = -1;
+        bool hoverFooter;
+        public event Action ShowAll;
+
+        int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+        int RowH => S(58);
+        const int MaxRows = 6;
+
+        public DownloadsFlyout()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            DoubleBuffered = true;
+            KeyPreview = true;
+            BackColor = Theme.MenuBack;
+            Theme.RoundCorners(this);
+            refresh.Tick += (s, e) => Reload();
+            Reload();
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get { var cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; }
+        }
+
+        void Reload()
+        {
+            rows = Downloads.Items.Take(MaxRows).ToList();
+            int h = S(8) + Math.Max(1, rows.Count) * RowH + S(44);
+            var size = new Size(S(360), h);
+            if (ClientSize != size)
+            {
+                var right = Right;
+                ClientSize = size;
+                if (Visible) Left = right - Width;
+            }
+            Invalidate();
+        }
+
+        public void ShowUnder(Form owner, Rectangle anchor)
+        {
+            Reload();
+            var wa = Screen.FromRectangle(anchor).WorkingArea;
+            Location = new Point(Math.Max(wa.Left, Math.Min(anchor.Right - Width, wa.Right - Width)), anchor.Bottom + S(4));
+            Show(owner);
+            refresh.Start();
+        }
+
+        Rectangle RowRect(int i) => new Rectangle(S(6), S(6) + i * RowH, ClientSize.Width - S(12), RowH);
+        Rectangle FooterRect => new Rectangle(S(6), ClientSize.Height - S(40), ClientSize.Width - S(12), S(34));
+
+        // buttons on a row, right to left
+        List<(string glyph, string action)> Buttons(DownloadItem d)
+        {
+            var b = new List<(string, string)>();
+            if (d.State == "progress") { b.Add(("", "cancel")); if (d.Op != null) b.Add(("", "pause")); }
+            else if (d.State == "paused") { b.Add(("", "cancel")); if (d.Op != null) b.Add(("", "resume")); }
+            else if (d.State == "done" && d.FileExists) b.Add(("", "folder"));
+            else if (d.State == "failed" || d.State == "cancelled") b.Add(("", "retry"));
+            return b;
+        }
+
+        Rectangle BtnRect(int row, int k)
+        {
+            var r = RowRect(row);
+            int s = S(30);
+            return new Rectangle(r.Right - S(8) - (k + 1) * s - k * S(2), r.Top + (r.Height - s) / 2, s, s);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Theme.MenuBack);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (Theme.IsWindows11) using (var p = new Pen(Theme.Border)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+            else Theme.DrawPopupBorder(g, this);
+
+            if (rows.Count == 0)
+                TextRenderer.DrawText(g, "No downloads yet", nameFont, RowRect(0), Theme.TextFaint, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var d = rows[i];
+                var r = RowRect(i);
+                if (i == hoverRow && hoverBtn < 0) Theme.Fill(g, Theme.MenuHover, r, S(8));
+                var ir = new Rectangle(r.Left + S(8), r.Top, S(30), r.Height);
+                Color iconColor = d.State == "done" ? Theme.Accent : d.State == "failed" ? Theme.CloseRed : Theme.TextMuted;
+                TextRenderer.DrawText(g, d.State == "failed" ? "" : "", iconFont, ir, iconColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                var btns = Buttons(d);
+                int textRight = r.Right - S(12) - btns.Count * S(32);
+                int left = r.Left + S(46);
+                TextRenderer.DrawText(g, d.Name ?? "", nameFont, new Rectangle(left, r.Top + S(9), textRight - left, S(20)),
+                    d.State == "cancelled" || (d.State == "done" && !d.FileExists) ? Theme.TextFaint : Theme.Text,
+                    TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                if (d.Active)
+                {
+                    var bar = new Rectangle(left, r.Top + S(32), textRight - left, S(4));
+                    Theme.Fill(g, Theme.Pressed, bar, S(2));
+                    double frac = d.Total > 0 ? Math.Min(1, (double)d.Received / d.Total) : 0.15;
+                    if (frac > 0) Theme.Fill(g, d.State == "paused" ? Theme.TextFaint : Theme.Accent, new Rectangle(bar.Left, bar.Top, Math.Max(S(4), (int)(bar.Width * frac)), bar.Height), S(2));
+                    TextRenderer.DrawText(g, Downloads.Status(d), smallFont, new Rectangle(left, r.Top + S(38), textRight - left, S(16)), Theme.TextMuted,
+                        TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                }
+                else
+                    TextRenderer.DrawText(g, Downloads.Status(d), smallFont, new Rectangle(left, r.Top + S(30), textRight - left, S(18)), Theme.TextMuted,
+                        TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                for (int k = 0; k < btns.Count; k++)
+                {
+                    var br = BtnRect(i, k);
+                    if (i == hoverRow && k == hoverBtn) Theme.Fill(g, Theme.Pressed, br, br.Width / 2f);
+                    TextRenderer.DrawText(g, btns[k].glyph, btnFont, br, Theme.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
+            }
+
+            var fr = FooterRect;
+            using (var p = new Pen(Theme.Separator)) g.DrawLine(p, S(14), fr.Top - S(3), ClientSize.Width - S(14), fr.Top - S(3));
+            if (hoverFooter) Theme.Fill(g, Theme.MenuHover, fr, S(8));
+            TextRenderer.DrawText(g, "Show all downloads", nameFont, fr, Theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        void HitTest(Point p, out int row, out int btn)
+        {
+            row = -1; btn = -1;
+            for (int i = 0; i < rows.Count; i++)
+                if (RowRect(i).Contains(p))
+                {
+                    row = i;
+                    var b = Buttons(rows[i]);
+                    for (int k = 0; k < b.Count; k++) if (BtnRect(i, k).Contains(p)) btn = k;
+                }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            HitTest(e.Location, out int r, out int b);
+            bool f = FooterRect.Contains(e.Location);
+            if (r != hoverRow || b != hoverBtn || f != hoverFooter) { hoverRow = r; hoverBtn = b; hoverFooter = f; Invalidate(); }
+            Cursor = r >= 0 || f ? Cursors.Hand : Cursors.Default;
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hoverRow = hoverBtn = -1; hoverFooter = false; Invalidate();
+        }
+
+        public event Action<DownloadItem> Retry;
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (FooterRect.Contains(e.Location)) { Close(); ShowAll?.Invoke(); return; }
+            HitTest(e.Location, out int r, out int b);
+            if (r < 0) return;
+            var d = rows[r];
+            if (b >= 0)
+            {
+                switch (Buttons(d)[b].action)
+                {
+                    case "cancel": Downloads.Cancel(d); break;
+                    case "pause": Downloads.Pause(d); break;
+                    case "resume": Downloads.Resume(d); break;
+                    case "folder": Downloads.ShowInFolder(d); Close(); break;
+                    case "retry": Close(); Retry?.Invoke(d); break;
+                }
+                Reload();
+                return;
+            }
+            if (d.FileExists) { Downloads.Open(d); Close(); }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape) Close();
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            BeginInvoke((Action)(() => { if (!IsDisposed) Close(); }));
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            refresh.Dispose();
+            base.OnFormClosed(e);
+        }
+    }
+}

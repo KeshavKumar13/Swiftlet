@@ -21,7 +21,8 @@ namespace Swiftlet
         public string LoginUrl, LoginUser, LoginPass; // login captured on this tab, waiting to be offered for saving
 
         public CoreWebView2 Core => Ready && !Closed ? View.CoreWebView2 : null;
-        public string Navigating;      // address being opened (shown right away, before the page answers)
+        public string Navigating;
+        public string YtScriptId;      // the built-in YouTube tools script registered on this tab      // address being opened (shown right away, before the page answers)
 
         public string Url => Navigating ?? (Core != null ? Core.Source : PendingUrl);
     }

@@ -334,22 +334,67 @@ namespace Swiftlet
         static Timer timer;
         static bool wasDown;
 
-        /// <summary>Called for every menu as it gets its renderer.</summary>
+        static readonly Dictionary<ToolStripDropDown, DateTime> openedAt = new Dictionary<ToolStripDropDown, DateTime>();
+        static DateTime OpenedAt(ToolStripDropDown dd) => openedAt.TryGetValue(dd, out var t) ? t : DateTime.MinValue;
+
+        static bool IsSubmenu(ToolStripDropDown dd) => dd.OwnerItem?.Owner is ToolStripDropDown;
+
+        static ToolStripDropDown RootOf(ToolStripDropDown dd)
+        {
+            var r = dd;
+            while (r.OwnerItem?.Owner is ToolStripDropDown p) r = p;
+            return r;
+        }
+
+        /// <summary>Closes the whole menu that this menu belongs to.</summary>
+        public static void CloseMenu(ToolStripDropDown dd)
+        {
+            var root = RootOf(dd);
+            if (root.Visible) root.Close(); // Close() with no reason always works, even with AutoClose off
+        }
+
+        /// <summary>
+        /// Takes over closing for a menu. WinForms' own auto-close gets confused by the web page (another process
+        /// holding the focus) and closes menus on a mouse move, or not at all. So top-level menus don't auto-close:
+        /// Swiftlet closes them on a click outside, a click on an item, Esc, or the window losing focus.
+        /// </summary>
         public static void Watch(ToolStripDropDown dd)
         {
             if (dd == null || !watched.Add(dd)) return;
             Theme.RoundCorners(dd);
-            dd.Opening += (s, e) => (FormFor(dd) as BrowserForm)?.ParkFocus();
-            dd.Opened += (s, e) => { if (!(dd.OwnerItem?.Owner is ToolStripDropDown)) Sounds.Pop(); };
+            dd.Opening += (s, e) =>
+            {
+                if (IsSubmenu(dd)) return;
+                dd.AutoClose = false;
+                (FormFor(dd) as BrowserForm)?.ParkFocus();
+            };
+            dd.Opened += (s, e) =>
+            {
+                // submenus (and ones rebuilt on the fly) get the same treatment
+                foreach (ToolStripItem it in dd.Items)
+                    if (it is ToolStripDropDownItem di && di.HasDropDownItems) Watch(di.DropDown);
+                if (IsSubmenu(dd)) return;
+                openedAt[dd] = DateTime.Now;
+                menus.Add(dd);
+                Start();
+                Sounds.Pop();
+            };
+            dd.ItemClicked += (s, e) =>
+            {
+                var it = e.ClickedItem;
+                if (it == null || !it.Enabled || it is ToolStripSeparator) return;
+                if (it is ToolStripDropDownItem di && di.HasDropDownItems) return; // opens a submenu
+                dd.BeginInvoke((Action)(() => CloseMenu(dd)));
+            };
+            dd.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape && !IsSubmenu(dd)) dd.Close(); };
             dd.Closed += (s, e) =>
             {
-                if (dd.OwnerItem?.Owner is ToolStripDropDown) return; // a submenu closing
+                menus.Remove(dd);
+                if (IsSubmenu(dd)) return;
                 var f = FormFor(dd) as BrowserForm;
                 f?.BeginInvoke((Action)(() => f.RestoreFocusAfterPopup()));
             };
-            dd.Opened += (s, e) => { menus.Add(dd); Start(); };
-            dd.Closed += (s, e) => menus.Remove(dd);
-            dd.Disposed += (s, e) => { menus.Remove(dd); watched.Remove(dd); };
+            dd.Disposed += (s, e) => { menus.Remove(dd); watched.Remove(dd); openedAt.Remove(dd); };
         }
 
         static Form FormFor(ToolStripDropDown dd)
@@ -386,6 +431,9 @@ namespace Swiftlet
         static void Tick(object sender, EventArgs e)
         {
             if (menus.Count == 0 && popups.Count == 0) { timer.Stop(); return; }
+            // Swiftlet lost focus (Alt+Tab, Start menu, another app): close open menus
+            if (Form.ActiveForm == null)
+                foreach (var m in menus.ToList()) if (m.Visible) m.Close();
             bool down = AnyButtonDown();
             bool pressed = down && !wasDown;
             wasDown = down;
@@ -403,8 +451,10 @@ namespace Swiftlet
                 {
                     if (!m.Visible) continue;
                     var oi = m.OwnerItem;
-                    if (oi?.Owner != null && !oi.Owner.IsDisposed && oi.Owner.RectangleToScreen(oi.Bounds).Contains(pt)) continue;
-                    m.Close(ToolStripDropDownCloseReason.AppClicked);
+                    bool onButton = oi?.Owner != null && !oi.Owner.IsDisposed && oi.Owner.RectangleToScreen(oi.Bounds).Contains(pt);
+                    // a press on the button that opened it: the button toggles it closed itself; make sure
+                    if (onButton) { m.BeginInvoke((Action)(() => { if (m.Visible && (DateTime.Now - OpenedAt(m)).TotalMilliseconds > 250) m.Close(); })); continue; }
+                    m.Close();
                 }
 
             // bookmark popups: close on any click that isn't on a popup or on a menu opened from one

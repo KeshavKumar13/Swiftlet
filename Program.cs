@@ -133,6 +133,7 @@ namespace Swiftlet
         public const string SettingsUrl = "https://swiftlet.home/settings.html";
         public const string BookmarksUrl = "https://swiftlet.home/bookmarks.html";
         public const string PasswordsUrl = "https://swiftlet.home/passwords.html";
+        public const string DownloadsUrl = "https://swiftlet.home/downloads.html";
 
         public static readonly string DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Swiftlet");
@@ -175,7 +176,7 @@ namespace Swiftlet
             {
                 Directory.CreateDirectory(PagesDir);
                 var asm = typeof(AppEnv).Assembly;
-                foreach (var name in new[] { "newtab.html", "history.html", "settings.html", "bookmarks.html", "passwords.html", "logo.png" })
+                foreach (var name in new[] { "newtab.html", "history.html", "settings.html", "bookmarks.html", "passwords.html", "downloads.html", "logo.png" })
                 {
                     using (var s = asm.GetManifestResourceStream(name))
                     {

@@ -416,6 +416,26 @@ namespace Swiftlet
             MessageBoxButtons buttons = MessageBoxButtons.OK, MessageBoxIcon icon = MessageBoxIcon.None,
             MessageBoxDefaultButton def = MessageBoxDefaultButton.Button1)
         {
+            var specs = buttons == MessageBoxButtons.YesNo ? new[] { ("Yes", DialogResult.Yes), ("No", DialogResult.No) }
+                      : buttons == MessageBoxButtons.YesNoCancel ? new[] { ("Yes", DialogResult.Yes), ("No", DialogResult.No), ("Cancel", DialogResult.Cancel) }
+                      : buttons == MessageBoxButtons.OKCancel ? new[] { ("OK", DialogResult.OK), ("Cancel", DialogResult.Cancel) }
+                      : buttons == MessageBoxButtons.RetryCancel ? new[] { ("Retry", DialogResult.Retry), ("Cancel", DialogResult.Cancel) }
+                      : new[] { ("OK", DialogResult.OK) };
+            int defIndex = def == MessageBoxDefaultButton.Button2 ? 1 : def == MessageBoxDefaultButton.Button3 ? 2 : 0;
+            return Build(owner, text, caption, icon, specs, Math.Min(defIndex, specs.Length - 1));
+        }
+
+        /// <summary>A message with your own button labels. Returns the index of the button clicked (the last one on Esc).</summary>
+        public static int Choose(IWin32Window owner, string text, string caption, MessageBoxIcon icon, params string[] labels)
+        {
+            var specs = labels.Select((l, i) => (l, (DialogResult)(100 + i))).ToArray();
+            var r = Build(owner, text, caption, icon, specs, 0);
+            int idx = (int)r - 100;
+            return idx >= 0 && idx < labels.Length ? idx : labels.Length - 1;
+        }
+
+        static DialogResult Build(IWin32Window owner, string text, string caption, MessageBoxIcon icon, (string, DialogResult)[] specs, int defIndex)
+        {
             var ownerForm = owner as Form ?? (owner as Control)?.FindForm() ?? Form.ActiveForm;
             int dpi = ownerForm != null && ownerForm.IsHandleCreated ? ownerForm.DeviceDpi : 96;
             int S(int v) => (int)Math.Round(v * dpi / 96.0);
@@ -449,13 +469,6 @@ namespace Swiftlet
                 var label = new Label { Text = text, AutoSize = false, Location = new Point(left, S(24)), Size = new Size(Math.Max(S(220), size.Width + S(4)), size.Height + S(4)) };
                 f.Controls.Add(label);
 
-                var specs = buttons == MessageBoxButtons.YesNo ? new[] { ("Yes", DialogResult.Yes), ("No", DialogResult.No) }
-                          : buttons == MessageBoxButtons.YesNoCancel ? new[] { ("Yes", DialogResult.Yes), ("No", DialogResult.No), ("Cancel", DialogResult.Cancel) }
-                          : buttons == MessageBoxButtons.OKCancel ? new[] { ("OK", DialogResult.OK), ("Cancel", DialogResult.Cancel) }
-                          : buttons == MessageBoxButtons.RetryCancel ? new[] { ("Retry", DialogResult.Retry), ("Cancel", DialogResult.Cancel) }
-                          : new[] { ("OK", DialogResult.OK) };
-                int defIndex = def == MessageBoxDefaultButton.Button2 ? 1 : def == MessageBoxDefaultButton.Button3 ? 2 : 0;
-                defIndex = Math.Min(defIndex, specs.Length - 1);
 
                 int bw = S(92), bh = S(32), gap = S(8);
                 int width = Math.Max(left + label.Width + S(22), specs.Length * (bw + gap) + S(36));
@@ -467,7 +480,7 @@ namespace Swiftlet
                     var b = new PillButton { Text = specs[i].Item1, DialogResult = specs[i].Item2, Size = new Size(bw, bh), Location = new Point(x, y), Primary = i == defIndex };
                     f.Controls.Add(b);
                     if (i == defIndex) defaultBtn = b;
-                    if (specs[i].Item2 == DialogResult.Cancel || specs[i].Item2 == DialogResult.No || specs.Length == 1) f.CancelButton = b;
+                    if (specs[i].Item2 == DialogResult.Cancel || specs[i].Item2 == DialogResult.No || specs.Length == 1 || (int)specs[i].Item2 == 99 + specs.Length) f.CancelButton = b;
                     x -= bw + gap;
                 }
                 f.AcceptButton = defaultBtn;
@@ -487,6 +500,12 @@ namespace Swiftlet
         public event Action<BrowserTab> TabClicked;
         public event Action<BrowserTab> TabCloseClicked;
         public event Action NewTabClicked;
+        public event Action TabsReordered;
+
+        // dragging a tab to a new position
+        int dragIndex = -1, dragOffset, dragX;
+        Point dragStart;
+        bool dragging;
 
         bool windowActive = true;
         public bool WindowActive { get => windowActive; set { windowActive = value; Invalidate(); } }
@@ -546,7 +565,8 @@ namespace Swiftlet
         Rectangle TabRect(int i)
         {
             int w = TabWidth();
-            return new Rectangle(S(12) + i * w, TabTop, w, Height - TabTop);
+            int x = dragging && i == dragIndex ? dragX : S(12) + i * w; // the dragged tab follows the mouse
+            return new Rectangle(x, TabTop, w, Height - TabTop);
         }
 
         Rectangle CloseRect(Rectangle r)
@@ -738,6 +758,27 @@ namespace Swiftlet
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (dragIndex >= 0 && e.Button == MouseButtons.Left && dragIndex < Tabs.Count)
+            {
+                if (!dragging && Math.Abs(e.X - dragStart.X) >= SystemInformation.DragSize.Width * 2) dragging = true;
+                if (dragging)
+                {
+                    int w = TabWidth();
+                    int min = S(12), max = S(12) + (Tabs.Count - 1) * w;
+                    dragX = Math.Max(min, Math.Min(max, e.X - dragOffset));
+                    int target = Math.Max(0, Math.Min(Tabs.Count - 1, (dragX - S(12) + w / 2) / w));
+                    if (target != dragIndex)
+                    {
+                        var t = Tabs[dragIndex];
+                        Tabs.RemoveAt(dragIndex);
+                        Tabs.Insert(target, t);
+                        dragIndex = target;
+                    }
+                    hover = dragIndex; hoverClose = false;
+                    Invalidate();
+                    return;
+                }
+            }
             int h = HitTab(e.Location);
             bool hc = h >= 0 && ShowClose(h) && CloseRect(TabRect(h)).Contains(e.Location);
             bool hn = NewRect().Contains(e.Location);
@@ -748,6 +789,12 @@ namespace Swiftlet
                 Invalidate();
             }
 
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture && dragging) { dragging = false; dragIndex = -1; Invalidate(); TabsReordered?.Invoke(); }
         }
 
         protected override void OnMouseLeave(EventArgs e)
@@ -765,12 +812,24 @@ namespace Swiftlet
             if (pressedCaption >= 0) { Invalidate(); return; }
             int h = HitTab(e.Location);
             if (h >= 0 && !(ShowClose(h) && CloseRect(TabRect(h)).Contains(e.Location)))
+            {
                 TabClicked?.Invoke(Tabs[h]);
+                dragIndex = h;
+                dragStart = e.Location;
+                dragOffset = e.X - TabRect(h).Left;
+            }
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left && dragIndex >= 0)
+            {
+                bool wasDragging = dragging;
+                dragging = false;
+                dragIndex = -1;
+                if (wasDragging) { Invalidate(); TabsReordered?.Invoke(); return; }
+            }
             int h = HitTab(e.Location);
             if (e.Button == MouseButtons.Left && pressedCaption >= 0)
             {

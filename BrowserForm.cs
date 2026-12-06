@@ -119,6 +119,7 @@ namespace Swiftlet
             tabStrip.TabClicked += t => SelectTab(t);
             tabStrip.TabCloseClicked += t => CloseTab(t);
             tabStrip.NewTabClicked += () => NewTab();
+            tabStrip.TabsReordered += () => ScheduleSessionSave();
             Activated += (s, e) => tabStrip.WindowActive = true;
             Deactivate += (s, e) => tabStrip.WindowActive = false;
 
@@ -131,6 +132,8 @@ namespace Swiftlet
 
             AppSettings.Changed += OnSettingsChanged;
             Bookmarks.Changed += OnBookmarksChanged;
+            Downloads.Changed += OnDownloadsChanged;
+            Downloads.Started += OnDownloadStarted;
             Favicons.Updated += OnFaviconsUpdated;
             Vault.Changed += OnVaultChanged;
             ApplyTheme();
@@ -143,6 +146,8 @@ namespace Swiftlet
         {
             AppSettings.Changed -= OnSettingsChanged;
             Bookmarks.Changed -= OnBookmarksChanged;
+            Downloads.Changed -= OnDownloadsChanged;
+            Downloads.Started -= OnDownloadStarted;
             Favicons.Updated -= OnFaviconsUpdated;
             Vault.Changed -= OnVaultChanged;
             ClosePicker();
@@ -205,7 +210,19 @@ namespace Swiftlet
             BuildMainMenu();
 
             navBar.LeftStrip.Items.AddRange(new ToolStripItem[] { backBtn, fwdBtn, reloadBtn, homeBtn });
-            toolbar.Items.AddRange(new ToolStripItem[] { privateLabel, storeBtn, updateBtn, extMenuBtn, mainMenuBtn });
+            downloadsBtn = new ToolStripButton("\uE896")
+            {
+                Font = GlyphFont, AutoToolTip = false, AutoSize = false, Size = new Size(S(34), S(34)),
+                Margin = new Padding(S(1), 0, S(1), 0), Visible = false
+            };
+            downloadsBtn.MouseDown += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                if (flyout != null && !flyout.IsDisposed) { flyout.Close(); return; } // second click closes it
+                ShowDownloadsFlyout();
+            };
+            toolbar.Items.AddRange(new ToolStripItem[] { privateLabel, storeBtn, updateBtn, downloadsBtn, extMenuBtn, mainMenuBtn });
+            UpdateDownloadsButton();
         }
 
         ToolStripButton AccentButton(string text, int width, string tip)
@@ -230,11 +247,72 @@ namespace Swiftlet
             return b;
         }
 
+        // ================================================================== downloads
+
+        ToolStripButton downloadsBtn;
+        DownloadsFlyout flyout;
+        static readonly long sessionStart = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+
+        void ShowDownloadsFlyout()
+        {
+            if (IsDisposed || downloadsBtn == null) return;
+            if (flyout != null && !flyout.IsDisposed) flyout.Close();
+            flyout = new DownloadsFlyout();
+            flyout.ShowAll += () => OpenSingleton(AppEnv.DownloadsUrl);
+            flyout.Retry += d => RetryDownload(d);
+            var f = flyout;
+            f.FormClosed += (s, e) => { if (flyout == f) flyout = null; };
+            var owner = downloadsBtn.Owner;
+            ParkFocus();
+            f.ShowUnder(this, owner.RectangleToScreen(downloadsBtn.Bounds));
+            Sounds.Pop();
+        }
+
+        void RetryDownload(DownloadItem d)
+        {
+            if (string.IsNullOrEmpty(d?.Url)) return;
+            Downloads.Remove(d);
+            AddTab(d.Url, false); // becomes a download; the empty tab closes itself
+        }
+
+        void OnDownloadStarted(DownloadItem d)
+        {
+            if (IsDisposed) return;
+            UpdateDownloadsButton();
+            if (Form.ActiveForm == this && d.Private == isPrivate && AppSettings.Current.ShowDownloadsPanel) ShowDownloadsFlyout();
+        }
+
+        void OnDownloadsChanged()
+        {
+            if (IsDisposed) return;
+            UpdateDownloadsButton();
+            RefreshPages(AppEnv.DownloadsUrl, PostDownloads);
+        }
+
+        void UpdateDownloadsButton()
+        {
+            if (downloadsBtn == null) return;
+            bool active = Downloads.Items.Any(d => d.Active);
+            bool show = active || Downloads.Items.Any(d => d.Started >= sessionStart);
+            if (downloadsBtn.Visible != show) downloadsBtn.Visible = show;
+            var color = active ? Theme.Accent : Theme.Text;
+            if (downloadsBtn.ForeColor != color) downloadsBtn.ForeColor = color;
+        }
+
+        void PostDownloads(CoreWebView2 core) =>
+            Post(core, new { type = "dl.list", items = Downloads.ToPage(isPrivate), folder = Downloads.Folder });
+
         ToolStripMenuItem Item(string text, string keys, EventHandler onClick)
         {
             var i = new ToolStripMenuItem(text) { Padding = new Padding(S(4), S(4), S(4), S(4)) };
             if (keys != null) i.ShortcutKeyDisplayString = keys;
-            if (onClick != null) i.Click += onClick;
+            if (onClick != null)
+                i.Click += (s, e) =>
+                {
+                    // close the menu first, then act (so dialogs don't open with the menu still showing)
+                    if (i.Owner is ToolStripDropDown dd) PopupGuard.CloseMenu(dd);
+                    BeginInvoke((Action)(() => onClick(s, e)));
+                };
             return i;
         }
 
@@ -252,7 +330,7 @@ namespace Swiftlet
             m.Add(bm);
             m.Add(Item("History", "Ctrl+H", (s, e) => OpenSingleton(AppEnv.HistoryUrl)));
             m.Add(Item("Passwords", null, (s, e) => OpenSingleton(AppEnv.PasswordsUrl)));
-            m.Add(Item("Downloads", "Ctrl+J", (s, e) => Current?.Core?.OpenDefaultDownloadDialog()));
+            m.Add(Item("Downloads", "Ctrl+J", (s, e) => OpenSingleton(AppEnv.DownloadsUrl)));
             m.Add(Item("Reopen closed tab", "Ctrl+Shift+T", (s, e) => ReopenClosedTab()));
             var reopenWin = Item("Reopen closed window", null, (s, e) => ReopenClosedWindow());
             var restoreSess = Item("Restore previous session", null, (s, e) => RestoreLastSession());
@@ -898,6 +976,7 @@ namespace Swiftlet
             };
             // login helper (offers saved passwords, notices new ones); runs in every web page
             _ = core.AddScriptToExecuteOnDocumentCreatedAsync(Vault.PageScript);
+            RegisterYouTubeScript(tab);
             core.NavigationStarting += (s, e) =>
             {
                 if (tab == Current) ClosePicker();
@@ -945,6 +1024,17 @@ namespace Swiftlet
                     }
                 }
                 catch { }
+            };
+            core.DownloadStarting += (s, e) =>
+            {
+                // a tab opened only to download (a link with target=_blank, or Retry) closes itself, like Chrome
+                bool blank = string.IsNullOrEmpty(core.Source) || core.Source == "about:blank";
+                Downloads.OnDownloadStarting(this, e, isPrivate, () =>
+                {
+                    if (blank && !tab.Closed && tabStrip.Tabs.Count > 1) CloseTab(tab);
+                    else if (blank) tab.Navigating = null;
+                    if (tab == Current) UpdateChrome();
+                });
             };
             core.NewWindowRequested += (s, e) => OnNewWindowRequested(tab, e);
             core.WindowCloseRequested += (s, e) => CloseTab(tab);
@@ -1142,6 +1232,7 @@ namespace Swiftlet
             if (url.StartsWith(AppEnv.SettingsUrl, StringComparison.OrdinalIgnoreCase)) return "Settings";
             if (url.StartsWith(AppEnv.BookmarksUrl, StringComparison.OrdinalIgnoreCase)) return "Bookmarks";
             if (url.StartsWith(AppEnv.PasswordsUrl, StringComparison.OrdinalIgnoreCase)) return "Passwords";
+            if (url.StartsWith(AppEnv.DownloadsUrl, StringComparison.OrdinalIgnoreCase)) return "Downloads";
             return Uri.TryCreate(url, UriKind.Absolute, out Uri u) && !string.IsNullOrEmpty(u.Host) ? u.Host : url;
         }
 
@@ -1581,7 +1672,8 @@ namespace Swiftlet
                 installed = Updater.IsInstalled,
                 restartNeeded = AppEnv.WantForceDark != AppEnv.ForceDarkActive,
                 backupFolder = Backup.Folder,
-                canRestore = CanRestoreLastSession
+                canRestore = CanRestoreLastSession,
+                downloadFolder = Downloads.Folder
             });
         }
 
@@ -1603,7 +1695,8 @@ namespace Swiftlet
             if (!AppEnv.IsHome(e.Source)) { HandleWebPageMessage(tab, e.Source, m); return; }
             if (HandleManagerCommand(core, m["cmd"] as string, m)) return;
 
-            switch (m["cmd"] as string)
+            string cmd = m["cmd"] as string;
+            switch (cmd)
             {
                 case "init":
                     PostInit(core);
@@ -1646,6 +1739,34 @@ namespace Swiftlet
                         if (dlg.ShowDialog(this) == DialogResult.OK)
                         {
                             AppSettings.Current.BackupFolder = string.Equals(dlg.SelectedPath, Backup.DefaultFolder, StringComparison.OrdinalIgnoreCase) ? "" : dlg.SelectedPath;
+                            AppSettings.Save();
+                        }
+                    }
+                    break;
+                case "dl.list": PostDownloads(core); break;
+                case "dl.open": case "dl.show": case "dl.pause": case "dl.resume": case "dl.cancel": case "dl.remove": case "dl.retry":
+                {
+                    var d = Downloads.Find(Str(m, "id"));
+                    if (d == null) break;
+                    if (cmd == "dl.open") Downloads.Open(d);
+                    else if (cmd == "dl.show") Downloads.ShowInFolder(d);
+                    else if (cmd == "dl.pause") Downloads.Pause(d);
+                    else if (cmd == "dl.resume") Downloads.Resume(d);
+                    else if (cmd == "dl.cancel") Downloads.Cancel(d);
+                    else if (cmd == "dl.remove") Downloads.Remove(d);
+                    else RetryDownload(d);
+                    break;
+                }
+                case "dl.clear": Downloads.ClearFinished(); break;
+                case "dl.folder":
+                    try { Directory.CreateDirectory(Downloads.Folder); OpenFolder(Downloads.Folder); } catch { }
+                    break;
+                case "dl.chooseFolder":
+                    using (var dlg = new FolderBrowserDialog { Description = "Where should downloads be saved?", SelectedPath = Downloads.Folder, ShowNewFolderButton = true })
+                    {
+                        if (dlg.ShowDialog(this) == DialogResult.OK)
+                        {
+                            AppSettings.Current.DownloadFolder = string.Equals(dlg.SelectedPath, Downloads.DefaultFolder, StringComparison.OrdinalIgnoreCase) ? "" : dlg.SelectedPath;
                             AppSettings.Save();
                         }
                     }
@@ -1749,6 +1870,20 @@ namespace Swiftlet
 
         // ================================================================== settings & theme
 
+        async void RegisterYouTubeScript(BrowserTab tab)
+        {
+            var core = tab.Core;
+            if (core == null) return;
+            try
+            {
+                if (tab.YtScriptId != null) core.RemoveScriptToExecuteOnDocumentCreated(tab.YtScriptId);
+                tab.YtScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(YouTube.Script());
+                if ((core.Source ?? "").IndexOf("youtube", StringComparison.OrdinalIgnoreCase) >= 0)
+                    await core.ExecuteScriptAsync(YouTube.UpdateScript());
+            }
+            catch { }
+        }
+
         void OnSettingsChanged()
         {
             if (IsDisposed) return;
@@ -1758,6 +1893,7 @@ namespace Swiftlet
             foreach (var t in tabStrip.Tabs.Where(x => x.Core != null))
             {
                 ApplyCoreSettings(t.Core);
+                RegisterYouTubeScript(t); // YouTube tools pick up changed settings right away
                 if (AppEnv.IsHome(t.Url)) PostInit(t.Core); // refresh New Tab / Settings / History pages
             }
         }
@@ -1928,7 +2064,7 @@ namespace Swiftlet
                 case Keys.Control | Keys.Shift | Keys.Tab:
                 case Keys.Control | Keys.PageUp: CycleTab(-1); return true;
                 case Keys.F11: SetFullscreen(!fullscreen); return true;
-                case Keys.Control | Keys.J: Current?.Core?.OpenDefaultDownloadDialog(); return true;
+                case Keys.Control | Keys.J: OpenSingleton(AppEnv.DownloadsUrl); return true;
                 case Keys.Control | Keys.D: ToggleBookmark(); return true;
                 case Keys.Control | Keys.Shift | Keys.B: ToggleBookmarkBar(); return true;
                 case Keys.Control | Keys.H: OpenSingleton(AppEnv.HistoryUrl); return true;
