@@ -46,12 +46,30 @@ namespace Swiftlet
             folderIcon = Theme.FolderIcon(S(16));
             globeIcon = Theme.GlobeIcon(S(16));
             int rows = Math.Max(1, Math.Min(items.Count, MaxRows));
-            ClientSize = new Size(S(320), rows * RowH + S(12));
+            ClientSize = new Size(MeasureWidth(), rows * RowH + S(12));
             Theme.RoundCorners(this);
             hoverTimer.Tick += (s, e) => { hoverTimer.Stop(); OpenChildForHover(); };
         }
 
         int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+
+        /// <summary>As wide as the longest title needs, between 180 and 280 px (like Firefox's bookmark menus).</summary>
+        int MeasureWidth()
+        {
+            int text = items.Count == 0 ? S(140) : 0;
+            foreach (var n in items.Take(400))
+                text = Math.Max(text, TextRenderer.MeasureText(n.Title ?? n.Url ?? "", font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width);
+            int extra = S(12) + S(36) + S(28) + (items.Count > MaxRows ? S(6) : 0); // margins, icon, folder arrow, scrollbar
+            return Math.Max(S(180), Math.Min(S(280), text + extra));
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            // sub-folder popups must never take activation: if they did, the first popup would think
+            // you clicked elsewhere and close everything before the click on a link registered
+            if (m.Msg == 0x21 && parentPopup != null) { m.Result = (IntPtr)3; return; } // WM_MOUSEACTIVATE → MA_NOACTIVATE
+            base.WndProc(ref m);
+        }
         int RowH => S(32);
         int MaxRows => Math.Max(5, (Screen.PrimaryScreen.WorkingArea.Height - S(160)) / S(32));
         int VisibleRows => Math.Max(1, (ClientSize.Height - S(12)) / RowH);
@@ -285,7 +303,8 @@ namespace Swiftlet
                 }));
         }
 
-        bool ContainsFocusOrMouseMenu() => Form.ActiveForm == this;
+        bool ContainsFocusOrMouseMenu() =>
+            Form.ActiveForm is BookmarkPopup || (PopupGuard.MouseIsDown && PopupAt(Cursor.Position) != null);
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
@@ -376,14 +395,17 @@ namespace Swiftlet
             Control hit = null;
             try { hit = Control.FromChildHandle(WindowFromPoint(pt)); } catch { }
             Control top = hit?.TopLevelControl ?? hit;
-            bool onPage = false;
-            for (var c = hit; c != null; c = c.Parent)
-                if (c is Microsoft.Web.WebView2.WinForms.WebView2) { onPage = true; break; }
 
-            // menus: our own windows already close them; only the page (or another app) needs help
-            if (onPage || hit == null)
+            // menus: close on any press that isn't on a menu (or submenu) or on the button that opened it.
+            // WinForms alone misses presses on the web page, which belongs to another process.
+            if (!(top is ToolStripDropDown))
                 foreach (var m in menus.ToList())
-                    if (m.Visible && !(top is ToolStripDropDown && top == m)) m.Close(ToolStripDropDownCloseReason.AppClicked);
+                {
+                    if (!m.Visible) continue;
+                    var oi = m.OwnerItem;
+                    if (oi?.Owner != null && !oi.Owner.IsDisposed && oi.Owner.RectangleToScreen(oi.Bounds).Contains(pt)) continue;
+                    m.Close(ToolStripDropDownCloseReason.AppClicked);
+                }
 
             // bookmark popups: close on any click that isn't on a popup or on a menu opened from one
             if (!(top is BookmarkPopup) && !(top is ToolStripDropDown))

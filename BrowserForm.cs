@@ -192,7 +192,7 @@ namespace Swiftlet
                 AutoSize = false, Size = new Size(S(34), S(34)), Margin = new Padding(S(1), 0, S(1), 0),
                 Visible = !isPrivate
             };
-            Theme.RoundCorners(extMenuBtn.DropDown);
+            PopupGuard.Watch(extMenuBtn.DropDown);
             extMenuBtn.DropDownOpening += (s, e) => BuildExtensionsMenu();
             BuildExtensionsMenu();
 
@@ -201,7 +201,7 @@ namespace Swiftlet
                 Font = GlyphFont, ShowDropDownArrow = false, ToolTipText = "Customize and control Swiftlet", AutoToolTip = false,
                 AutoSize = false, Size = new Size(S(34), S(34)), Margin = new Padding(S(1), 0, S(1), 0)
             };
-            Theme.RoundCorners(mainMenuBtn.DropDown);
+            PopupGuard.Watch(mainMenuBtn.DropDown);
             BuildMainMenu();
 
             navBar.LeftStrip.Items.AddRange(new ToolStripItem[] { backBtn, fwdBtn, reloadBtn, homeBtn });
@@ -344,7 +344,7 @@ namespace Swiftlet
             {
                 if (e.Button != MouseButtons.Right || bookmarkBar.GetItemAt(e.Location) != null) return;
                 var cms = new ContextMenuStrip();
-                Theme.RoundCorners(cms);
+                PopupGuard.Watch(cms);
                 cms.Items.Add(Item("Add folder…", null, (o, a) =>
                 {
                     string name = InputBox.Show(this, "New folder", "Folder name:", "Create");
@@ -656,7 +656,7 @@ namespace Swiftlet
         void ShowNodeMenu(Bookmark n, Point screen, BookmarkPopup popup = null)
         {
             var cms = new ContextMenuStrip();
-            Theme.RoundCorners(cms);
+            PopupGuard.Watch(cms);
             Action done = () => popup?.CloseAll();
             if (n.IsFolder)
             {
@@ -2045,7 +2045,7 @@ namespace Swiftlet
         void ShowExtensionContextMenu(ExtInfo info, ToolStripItem button)
         {
             var cms = new ContextMenuStrip();
-            Theme.RoundCorners(cms);
+            PopupGuard.Watch(cms);
             AddExtensionActions(cms.Items, info);
             cms.Closed += (s, e) => BeginInvoke((Action)cms.Dispose);
             cms.Show(toolbar, new Point(button.Bounds.Left, button.Bounds.Bottom));
