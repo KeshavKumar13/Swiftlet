@@ -140,6 +140,11 @@
             <option value="brave">Brave Search</option>
           </select>
         </div>
+        <div class="item">
+          <div class="text"><div class="label">Show search suggestions</div>
+            <div class="sub">While you type, the search engine suggests searches. Your history and bookmarks are always suggested; private and Tor windows never ask the search engine.</div></div>
+          <label class="switch"><input type="checkbox" id="searchSugg"><span></span></label>
+        </div>
       </div>
     </section>
 
@@ -622,6 +627,7 @@
     $("torStatus").textContent = tor.ready ? "Connected" : (tor.installed ? tor.status : "Not downloaded yet");
     $("torNew").disabled = $("torStop").disabled = !tor.ready;
     $("dlFolder").textContent = m.downloadFolder || "";
+    $("searchSugg").checked = s.SearchSuggestions !== false;
     $("smartScreen").checked = s.SmartScreen !== false;
     var vt = m.vt || {};
     $("vtOn").checked = !!s.VtEnabled;
@@ -722,6 +728,7 @@
   $("torOpen").onclick = function () { send({ cmd: "tor.open" }); };
   $("torNew").onclick = function () { send({ cmd: "tor.newid" }); };
   $("torStop").onclick = function () { send({ cmd: "tor.stop" }); };
+  $("searchSugg").onchange = function () { s.SearchSuggestions = this.checked; save(); };
   $("smartScreen").onchange = function () { s.SmartScreen = this.checked; save(); };
   $("vtOn").onchange = function () { s.VtEnabled = this.checked; save(); };
   $("vtUpload").onchange = function () { s.VtUpload = this.checked; save(); };

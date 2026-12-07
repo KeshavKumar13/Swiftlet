@@ -198,10 +198,14 @@ namespace Swiftlet
             address.Enter += (s, e) => BeginInvoke((Action)(() =>
             {
                 string url = Current?.Url;
+                suppressSuggest = true; // focusing the bar shows the address; suggestions start when you type
                 address.Text = string.IsNullOrEmpty(url) || AppEnv.IsNewTab(url) || url == "about:blank" ? "" : url;
                 address.SelectAll();
+                suppressSuggest = false;
             }));
-            address.LostFocus += (s, e) => UpdateChrome();
+            address.LostFocus += (s, e) => { UpdateChrome(); BeginInvoke((Action)HideSuggest); };
+            address.TextChanged += (s, e) => OnAddressTyped();
+            Deactivate += (s, e) => HideSuggest();
             navBar.Address.StarClicked += (s, e) => ToggleBookmark();
             navBar.Address.ZoomClicked += (s, e) => ShowZoomBubble();
             navBar.Address.SiteInfoClicked += (s, e) => ShowSiteInfo();
@@ -1393,6 +1397,7 @@ namespace Swiftlet
             _ = core.AddScriptToExecuteOnDocumentCreatedAsync(Vault.PageScript);
             RegisterYouTubeScript(tab);
             core.WebResourceRequested += (s, e) => OnResourceRequested(tab, e);
+            core.ContextMenuRequested += (s, e) => AddContextItems(tab, e);
             core.NavigationStarting += (s, e) =>
             {
                 if (tab == Current) ClosePicker();
@@ -1608,8 +1613,38 @@ namespace Swiftlet
 
         void Address_KeyDown(object sender, KeyEventArgs e)
         {
+            lastKeyDeletes = e.KeyCode == Keys.Back || e.KeyCode == Keys.Delete;
+            bool open = suggest != null && !suggest.IsDisposed && suggest.Visible;
+            if (open && (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up))
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                suggest.MoveSelection(e.KeyCode == Keys.Down ? 1 : -1);
+                var row = suggest.Current;
+                suppressSuggest = true;
+                address.Text = row != null ? row.Fill : typedText;
+                address.SelectionStart = address.Text.Length;
+                suppressSuggest = false;
+                return;
+            }
+            if (open && e.KeyCode == Keys.Enter && suggest.Current != null)
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                OpenSuggestion(suggest.Current, e.Alt);
+                return;
+            }
+            if (open && e.KeyCode == Keys.Escape)
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                HideSuggest();
+                suppressSuggest = true;
+                address.Text = typedText ?? "";
+                address.SelectionStart = address.Text.Length;
+                suppressSuggest = false;
+                return;
+            }
             if (e.KeyCode == Keys.Enter)
             {
+                HideSuggest();
                 e.Handled = e.SuppressKeyPress = true;
                 string url = NormalizeInput(address.Text);
                 if (url == null) return;
@@ -1623,6 +1658,135 @@ namespace Swiftlet
                 address.Text = "";
                 Current?.View?.Focus();
             }
+        }
+
+        // ================================================================== right-click menu additions
+
+        /// <summary>Adds Chrome/Firefox-style items to the page's right-click menu: search for the selected text, open a link in a new tab.</summary>
+        void AddContextItems(BrowserTab tab, CoreWebView2ContextMenuRequestedEventArgs e)
+        {
+            try
+            {
+                var env = tab.Env;
+                var target = e.ContextMenuTarget;
+                if (env == null || target == null) return;
+                var items = e.MenuItems;
+                int idx = tabStrip.Tabs.IndexOf(tab) + 1;
+
+                if (target.HasLinkUri && !string.IsNullOrEmpty(target.LinkUri))
+                {
+                    string link = target.LinkUri;
+                    var open = env.CreateContextMenuItem("Open link in new tab", null, CoreWebView2ContextMenuItemKind.Command);
+                    open.CustomItemSelected += (o, a) => BeginInvoke((Action)(() => AddTab(link, false, tabStrip.Tabs.IndexOf(tab) + 1)));
+                    items.Insert(0, open);
+                }
+
+                if (target.HasSelection && !string.IsNullOrWhiteSpace(target.SelectionText))
+                {
+                    string text = Regex.Replace(target.SelectionText.Trim(), @"\s+", " ");
+                    string shown = text.Length > 28 ? text.Substring(0, 27).TrimEnd() + "…" : text;
+                    // after "Copy" if it's there, otherwise first
+                    int at = 0;
+                    for (int i = 0; i < items.Count; i++) if (string.Equals(items[i].Name, "copy", StringComparison.OrdinalIgnoreCase)) { at = i + 1; break; }
+                    string asUrl = text.IndexOf(' ') < 0 && (text.Contains("://") || Regex.IsMatch(text, @"^[\w-]+(\.[\w-]+)+(/\S*)?$")) ? NormalizeInput(text) : null;
+                    if (asUrl != null)
+                    {
+                        var go = env.CreateContextMenuItem("Go to “" + shown + "”", null, CoreWebView2ContextMenuItemKind.Command);
+                        go.CustomItemSelected += (o, a) => BeginInvoke((Action)(() => AddTab(asUrl, true, tabStrip.Tabs.IndexOf(tab) + 1)));
+                        items.Insert(at++, go);
+                    }
+                    var search = env.CreateContextMenuItem("Search " + AppSettings.Current.SearchName + " for “" + shown + "”", null, CoreWebView2ContextMenuItemKind.Command);
+                    search.CustomItemSelected += (o, a) => BeginInvoke((Action)(() =>
+                        AddTab(string.Format(AppSettings.Current.SearchTemplate, Uri.EscapeDataString(text)), true, tabStrip.Tabs.IndexOf(tab) + 1)));
+                    items.Insert(at, search);
+                }
+            }
+            catch { }
+        }
+
+        // ================================================================== address bar suggestions
+
+        SuggestPopup suggest;
+        string typedText;
+        bool suppressSuggest, lastKeyDeletes;
+        int suggestGen;
+
+        async void OnAddressTyped()
+        {
+            if (suppressSuggest || !address.Focused) return;
+            string text = address.Text;
+            typedText = text;
+            int gen = ++suggestGen;
+            if (string.IsNullOrWhiteSpace(text)) { HideSuggest(); return; }
+
+            // complete the address inline, like Firefox ("goo" → "google.com/" with the added part selected)
+            string completion = null;
+            if (!lastKeyDeletes && address.SelectionStart == text.Length && address.SelectionLength == 0)
+            {
+                completion = Suggest.InlineCompletion(text);
+                if (completion != null && completion.StartsWith(text.Trim(), StringComparison.OrdinalIgnoreCase) && text == text.TrimStart())
+                {
+                    suppressSuggest = true;
+                    address.Text = text + completion.Substring(text.Length);
+                    address.Select(text.Length, address.Text.Length - text.Length);
+                    suppressSuggest = false;
+                }
+                else completion = null;
+            }
+
+            var rows = new List<Suggestion> { Suggest.Heuristic(text, completion) };
+            foreach (var r in Suggest.Local(text, 5))
+                if (!rows.Any(x => x.Target == r.Target)) rows.Add(r);
+            ShowSuggest(rows, text);
+
+            // the search engine's suggestions: not in private or Tor windows (what you type stays on this PC)
+            if (isPrivate || !AppSettings.Current.SearchSuggestions) return;
+            await Task.Delay(120);
+            if (gen != suggestGen || !address.Focused) return;
+            var remote = await Suggest.RemoteAsync(text);
+            if (gen != suggestGen || !address.Focused || IsDisposed) return;
+            foreach (var r in remote.Where(x => !x.Equals(text.Trim(), StringComparison.OrdinalIgnoreCase)).Take(Math.Max(4, 10 - rows.Count)))
+                rows.Add(Suggest.SearchRow(r));
+            ShowSuggest(rows, text);
+        }
+
+        void ShowSuggest(List<Suggestion> rows, string text)
+        {
+            if (IsDisposed) return;
+            if (suggest == null || suggest.IsDisposed)
+            {
+                var p = suggest = new SuggestPopup();
+                p.Chosen += (row, newTab) => OpenSuggestion(row, newTab);
+                p.Owner = this;
+            }
+            var box = navBar.Address;
+            int keep = suggest.Visible ? suggest.Selected : -1;
+            suggest.Selected = keep < rows.Count ? keep : -1;
+            suggest.SetRows(rows, text, box.RectangleToScreen(box.ClientRectangle));
+            if (!suggestWatched)
+            {
+                suggestWatched = true;
+                var p = suggest;
+                PopupGuard.WatchArea(() => p.Bounds, () => { bool open = !p.IsDisposed && p.Visible; if (!open) suggestWatched = false; return open; },
+                    () => HideSuggest(), () => navBar.Address.RectangleToScreen(navBar.Address.ClientRectangle));
+            }
+        }
+        bool suggestWatched;
+
+        void HideSuggest()
+        {
+            suggestGen++;
+            if (suggest != null && !suggest.IsDisposed && suggest.Visible) suggest.Hide();
+        }
+
+        void OpenSuggestion(Suggestion row, bool newTab)
+        {
+            HideSuggest();
+            string url = row.Kind == "visit" ? NormalizeInput(row.Fill) ?? row.Target : row.Target;
+            if (string.IsNullOrEmpty(url)) return;
+            if (newTab) AddTab(url, true, tabStrip.Tabs.IndexOf(Current) + 1);
+            else Navigate(url);
+            Current?.View?.Focus();
         }
 
         /// <summary>Turns what was typed into a URL: web address, LAN address, file path or a search.</summary>
@@ -2235,6 +2399,29 @@ namespace Swiftlet
                     AppSettings.Save();
                     break;
                 case "vt.join": AddTab("https://www.virustotal.com/gui/join-us", true); break;
+                case "suggest":
+                {
+                    string q = Str(m, "q") ?? "";
+                    var list = new List<Suggestion>();
+                    if (q.Trim().Length > 0)
+                    {
+                        list.Add(Suggest.Heuristic(q, null));
+                        list.AddRange(Suggest.Local(q, 3).Where(x => !list.Any(y => y.Target == x.Target)));
+                        if (!isPrivate && AppSettings.Current.SearchSuggestions)
+                            list.AddRange((await Suggest.RemoteAsync(q)).Where(x => !x.Equals(q.Trim(), StringComparison.OrdinalIgnoreCase)).Take(6).Select(Suggest.SearchRow));
+                    }
+                    Post(core, new
+                    {
+                        type = "suggest", q,
+                        items = list.Select(x => new
+                        {
+                            kind = x.Kind, title = x.Title, detail = x.Detail, fill = x.Fill,
+                            url = x.Kind == "visit" ? NormalizeInput(x.Fill) ?? x.Target : x.Target,
+                            icon = x.Kind == "history" || x.Kind == "bookmark" ? Favicons.PageUrl(x.Target) : null
+                        }).ToList()
+                    });
+                    break;
+                }
                 case "session.restore":
                     RestoreLastSession();
                     break;

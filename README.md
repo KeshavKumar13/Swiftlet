@@ -44,6 +44,8 @@ You can also check any time from **⋯ → Check for updates**, or turn automati
 ### Browsing
 - Chrome-style tabs. Drag them to reorder, drag one out to open it in its own window, or drag it onto another window's tabs to move it there.
 - A clean New Tab page with search, shortcuts and themes.
+- Suggestions as you type in the address bar and on the New Tab page: it completes sites you visit, matches your history and bookmarks, and shows your search engine's suggestions.
+- Right-click selected text to search for it, or right-click a link to open it in a new tab.
 - Find on page, zoom with a % indicator, full screen and printing.
 - **On startup:** open the New Tab page, continue where you left off, or open your home page.
 - **Restore previous session**, **Reopen closed tab** and **Reopen closed window**.

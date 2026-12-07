@@ -11,7 +11,7 @@
     <Prefer32Bit>false</Prefer32Bit>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\swiftlet.ico</ApplicationIcon>
-    <Version>1.0.17</Version>
+    <Version>1.0.18</Version>
     <Product>Swiftlet Browser</Product>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <DebugType>none</DebugType>

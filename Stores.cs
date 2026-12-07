@@ -26,6 +26,7 @@ namespace Swiftlet
         public string HomePage { get; set; } = "";             // empty = New Tab page
         public string SearchEngine { get; set; } = "google";
         public bool ShowBookmarksBar { get; set; } = true;
+        public bool SearchSuggestions { get; set; } = true;   // ask the search engine for suggestions while typing
         public bool ShowAllBookmarksButton { get; set; } = true;
         public string StartupMode { get; set; } = "newtab";   // newtab, continue (restore last session), home
         public bool UiSounds { get; set; } = true;            // soft sounds when menus and messages open
