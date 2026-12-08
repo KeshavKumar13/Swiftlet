@@ -191,23 +191,93 @@ namespace Swiftlet
         public static string Script()
         {
             var st = AppSettings.Current;
-            var cfg = new JavaScriptSerializer().Serialize(new { on = st.AdBlockEnabled, allow = st.AdBlockAllowSites ?? new List<string>() });
+            var cfg = new JavaScriptSerializer().Serialize(new
+            {
+                on = st.AdBlockEnabled,
+                allow = st.AdBlockAllowSites ?? new List<string>(),
+                hide = st.AdBlockHidden ?? new Dictionary<string, List<string>>()
+            });
             return "(" + CosmeticBody + ")(" + cfg + ");";
         }
 
+        /// <summary>Remembers an element the user hid with "Block element…" on a site.</summary>
+        public static void AddHideRule(string site, string selector)
+        {
+            if (string.IsNullOrEmpty(site) || string.IsNullOrWhiteSpace(selector) || selector.Length > 500) return;
+            var st = AppSettings.Current;
+            var map = st.AdBlockHidden ?? new Dictionary<string, List<string>>();
+            if (!map.TryGetValue(site, out var list)) map[site] = list = new List<string>();
+            if (!list.Contains(selector)) list.Add(selector);
+            st.AdBlockHidden = map;
+            AppSettings.Save();
+        }
+
+        public static int HiddenCount => (AppSettings.Current.AdBlockHidden ?? new Dictionary<string, List<string>>()).Sum(kv => kv.Value.Count);
+
         const string CosmeticBody = @"function (cfg) {
-  if (!cfg.on || !/^https?:$/.test(location.protocol)) return;
+  if (!/^https?:$/.test(location.protocol)) return;
   var h = location.hostname.replace(/^www\./, '');
-  if (cfg.allow.some(function (s) { return h === s || h.endsWith('.' + s); })) return;
-  var css = 'ins.adsbygoogle, .adsbygoogle, [id^=""google_ads_iframe""], [id^=""div-gpt-ad""], div[id^=""dfp-ad""],' +
+  var allowed = cfg.allow.some(function (s) { return h === s || h.endsWith('.' + s); });
+  var css = '';
+  if (cfg.on && !allowed) css += 'ins.adsbygoogle, .adsbygoogle, [id^=""google_ads_iframe""], [id^=""div-gpt-ad""], div[id^=""dfp-ad""],' +
     'iframe[src*=""doubleclick.net""], iframe[src*=""googlesyndication.com""], iframe[src*=""amazon-adsystem.com""],' +
     'a[href*=""doubleclick.net/""], [data-ad-slot], [data-google-query-id], .taboola, [id^=""taboola-""], .OUTBRAIN, [data-widget-id][class*=""outbrain""],' +
     '.trc_rbox_container, amp-ad, amp-embed[type=""taboola""] { display: none !important; }';
+  // elements hidden with Block element… on this site
+  Object.keys(cfg.hide || {}).forEach(function (site) {
+    if (h === site || h.endsWith('.' + site)) cfg.hide[site].forEach(function (sel) { css += sel + ' { display: none !important; }'; });
+  });
+  if (!css) return;
   function add() {
     var s = document.createElement('style'); s.textContent = css;
     (document.head || document.documentElement).appendChild(s);
   }
   if (document.documentElement) add(); else document.addEventListener('DOMContentLoaded', add);
 }";
+
+        /// <summary>Block element…: highlight what's under the mouse, click to hide it on this site for good, Esc to cancel.</summary>
+        public const string PickerScript = @"(function () {
+  if (window.__swPick) return; window.__swPick = true;
+  var box = document.createElement('div'), tip = document.createElement('div'), cur = null;
+  box.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;background:rgba(66,133,244,.25);outline:2px solid #4285f4;border-radius:3px;transition:all .05s';
+  tip.style.cssText = 'position:fixed;z-index:2147483647;top:12px;left:50%;transform:translateX(-50%);padding:8px 16px;border-radius:18px;' +
+    'background:#202124;color:#fff;font:500 13px Segoe UI,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);pointer-events:none';
+  tip.textContent = 'Click the part of the page to hide · Esc to cancel';
+  document.documentElement.appendChild(box); document.documentElement.appendChild(tip);
+  function sel(el) {
+    var parts = [];
+    for (var n = el; n && n.nodeType === 1 && n !== document.body && parts.length < 5; n = n.parentElement) {
+      if (n.id && /^[A-Za-z][\w-]*$/.test(n.id)) { parts.unshift('#' + n.id); break; }
+      var p = n.tagName.toLowerCase();
+      var cls = Array.prototype.filter.call(n.classList, function (c) { return /^[A-Za-z][\w-]*$/.test(c); }).slice(0, 2);
+      if (cls.length) p += '.' + cls.join('.');
+      var sib = n.parentElement ? Array.prototype.filter.call(n.parentElement.children, function (c) { return c.tagName === n.tagName; }) : [];
+      if (sib.length > 1 && !cls.length) p += ':nth-of-type(' + (sib.indexOf(n) + 1) + ')';
+      parts.unshift(p);
+    }
+    return parts.join(' > ');
+  }
+  function move(e) {
+    var el = document.elementFromPoint(e.clientX, e.clientY);
+    if (!el || el === box || el === tip || el === document.documentElement || el === document.body) return;
+    cur = el; var r = el.getBoundingClientRect();
+    box.style.left = r.left + 'px'; box.style.top = r.top + 'px'; box.style.width = r.width + 'px'; box.style.height = r.height + 'px';
+  }
+  function stop() {
+    document.removeEventListener('mousemove', move, true); document.removeEventListener('click', click, true);
+    document.removeEventListener('keydown', key, true); box.remove(); tip.remove(); window.__swPick = false;
+  }
+  function click(e) {
+    e.preventDefault(); e.stopPropagation();
+    if (cur) {
+      var s = sel(cur);
+      document.querySelectorAll(s).forEach(function (n) { n.style.setProperty('display', 'none', 'important'); });
+      try { window.chrome.webview.postMessage({ cmd: 'adblock.hide', selector: s }); } catch (x) {}
+    }
+    stop();
+  }
+  function key(e) { if (e.key === 'Escape') { e.preventDefault(); stop(); } }
+  document.addEventListener('mousemove', move, true); document.addEventListener('click', click, true); document.addEventListener('keydown', key, true);
+})();";
     }
 }

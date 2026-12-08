@@ -1352,25 +1352,37 @@ namespace Swiftlet
                 UpdateZoomBadge();
                 ShowZoomBubble(); // Ctrl+wheel, Ctrl+plus/minus, or the bubble's buttons
             };
-            // the engine's own download panel (shown for programs, where SmartScreen asks "Keep?")
+            // the engine's own download panel (shown for programs, where SmartScreen asks "Keep?").
+            // Watch it first: placing it is a separate step that older engines may refuse.
             try
             {
-                core.DefaultDownloadDialogCornerAlignment = CoreWebView2DefaultDownloadDialogCornerAlignment.TopRight;
-                core.DefaultDownloadDialogMargin = new Point(S(8), S(4));
                 core.IsDefaultDownloadDialogOpenChanged += (s, e) =>
                 {
-                    if (!core.IsDefaultDownloadDialogOpen) return;
-                    // it opens by itself when a program starts downloading: Swiftlet's panel shows that instead.
-                    // Keep it only when Swiftlet opened it on purpose (SmartScreen is waiting for "Keep").
-                    if ((DateTime.Now - Downloads.ConfirmAt).TotalSeconds > 3) { BeginInvoke((Action)(() => { try { core.CloseDefaultDownloadDialog(); } catch { } })); return; }
+                    bool open;
+                    try { open = core.IsDefaultDownloadDialogOpen; } catch { return; }
+                    if (!open) return;
+                    if ((DateTime.Now - Downloads.ConfirmAt).TotalSeconds > 3)
+                    {
+                        // not opened by Swiftlet on purpose: close it. If no program just started downloading,
+                        // it was Ctrl+J pressed inside the page, so show Swiftlet's Downloads page instead.
+                        bool justStarted = (DateTime.Now - Downloads.RiskyStartAt).TotalSeconds < 5;
+                        BeginInvoke((Action)(() =>
+                        {
+                            try { core.CloseDefaultDownloadDialog(); } catch { }
+                            if (!justStarted) OpenSingleton(AppEnv.DownloadsUrl);
+                        }));
+                        return;
+                    }
                     var view = tab.View;
                     PopupGuard.WatchArea(
                         () => view.RectangleToScreen(new Rectangle(Math.Max(0, view.Width - S(410)), 0, S(410), Math.Min(view.Height, S(600)))),
-                        () => !tab.Closed && tab.Core != null && core.IsDefaultDownloadDialogOpen,
+                        () => { try { return !tab.Closed && tab.Core != null && core.IsDefaultDownloadDialogOpen; } catch { return false; } },
                         () => { try { core.CloseDefaultDownloadDialog(); } catch { } });
                 };
             }
             catch { }
+            try { core.DefaultDownloadDialogCornerAlignment = CoreWebView2DefaultDownloadDialogCornerAlignment.TopRight; } catch { }
+            try { core.DefaultDownloadDialogMargin = new Point(S(8), S(4)); } catch { }
             // Serve the built-in pages (New Tab, History, Settings) from https://swiftlet.home/
             try { core.SetVirtualHostNameToFolderMapping(AppEnv.HomeHost, AppEnv.PagesDir, CoreWebView2HostResourceAccessKind.Allow); } catch { }
             ApplyCoreSettings(core);
@@ -1662,7 +1674,7 @@ namespace Swiftlet
 
         // ================================================================== right-click menu additions
 
-        /// <summary>Adds Chrome/Firefox-style items to the page's right-click menu: search for the selected text, open a link in a new tab.</summary>
+        /// <summary>Adds Chrome/Firefox-style items to the page's right-click menu (links, images, selected text, the page).</summary>
         void AddContextItems(BrowserTab tab, CoreWebView2ContextMenuRequestedEventArgs e)
         {
             try
@@ -1671,37 +1683,104 @@ namespace Swiftlet
                 var target = e.ContextMenuTarget;
                 if (env == null || target == null) return;
                 var items = e.MenuItems;
-                int idx = tabStrip.Tabs.IndexOf(tab) + 1;
+                int Next() => tabStrip.Tabs.IndexOf(tab) + 1;
+                CoreWebView2ContextMenuItem Cmd(string label, Action act)
+                {
+                    var it = env.CreateContextMenuItem(label, null, CoreWebView2ContextMenuItemKind.Command);
+                    it.CustomItemSelected += (o, a) => BeginInvoke(act);
+                    return it;
+                }
+                CoreWebView2ContextMenuItem Sep() => env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator);
+                int IndexOf(string name) { for (int i = 0; i < items.Count; i++) if (string.Equals(items[i].Name, name, StringComparison.OrdinalIgnoreCase)) return i; return -1; }
+                string pageUrl = target.PageUri ?? tab.Url;
+                var top = new List<CoreWebView2ContextMenuItem>();
 
+                // ---- links
                 if (target.HasLinkUri && !string.IsNullOrEmpty(target.LinkUri))
                 {
-                    string link = target.LinkUri;
-                    var open = env.CreateContextMenuItem("Open link in new tab", null, CoreWebView2ContextMenuItemKind.Command);
-                    open.CustomItemSelected += (o, a) => BeginInvoke((Action)(() => AddTab(link, false, tabStrip.Tabs.IndexOf(tab) + 1)));
-                    items.Insert(0, open);
+                    string link = target.LinkUri, linkText = target.LinkText; // read now: the menu's details go away once it closes
+                    top.Add(Cmd("Open link in new tab", () => AddTab(link, false, Next())));
+                    top.Add(Cmd("Open link in new window", () => OpenWindow(link, false)));
+                    top.Add(Cmd("Open link in private window", () => OpenWindow(link, true)));
+                    if (!isPrivate) top.Add(Cmd("Bookmark link", () => { Bookmarks.Add(string.IsNullOrWhiteSpace(linkText) ? link : linkText, link, null); }));
                 }
 
+                // ---- images
+                if (target.Kind == CoreWebView2ContextMenuTargetKind.Image && target.HasSourceUri && !string.IsNullOrEmpty(target.SourceUri))
+                {
+                    string src = target.SourceUri;
+                    if (top.Count > 0) top.Add(Sep());
+                    if (src.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                    {
+                        top.Add(Cmd("Open image in new tab", () => AddTab(src, false, Next())));
+                        top.Add(Cmd("Search image with Google Lens", () => AddTab("https://lens.google.com/uploadbyurl?url=" + Uri.EscapeDataString(src), true, Next())));
+                    }
+                }
+                if (top.Count > 0)
+                {
+                    top.Add(Sep());
+                    for (int i = top.Count - 1; i >= 0; i--) items.Insert(0, top[i]);
+                }
+
+                // ---- selected text
                 if (target.HasSelection && !string.IsNullOrWhiteSpace(target.SelectionText))
                 {
                     string text = Regex.Replace(target.SelectionText.Trim(), @"\s+", " ");
                     string shown = text.Length > 28 ? text.Substring(0, 27).TrimEnd() + "…" : text;
-                    // after "Copy" if it's there, otherwise first
-                    int at = 0;
-                    for (int i = 0; i < items.Count; i++) if (string.Equals(items[i].Name, "copy", StringComparison.OrdinalIgnoreCase)) { at = i + 1; break; }
+                    int at = IndexOf("copy");
+                    at = at >= 0 ? at + 1 : 0;
                     string asUrl = text.IndexOf(' ') < 0 && (text.Contains("://") || Regex.IsMatch(text, @"^[\w-]+(\.[\w-]+)+(/\S*)?$")) ? NormalizeInput(text) : null;
-                    if (asUrl != null)
+                    if (asUrl != null) items.Insert(at++, Cmd("Go to “" + shown + "”", () => AddTab(asUrl, true, Next())));
+                    items.Insert(at++, Cmd("Search " + AppSettings.Current.SearchName + " for “" + shown + "”",
+                        () => AddTab(string.Format(AppSettings.Current.SearchTemplate, Uri.EscapeDataString(text)), true, Next())));
+                    items.Insert(at++, Cmd("Translate “" + shown + "”",
+                        () => AddTab("https://translate.google.com/?sl=auto&tl=en&op=translate&text=" + Uri.EscapeDataString(text), true, Next())));
+                }
+
+                // ---- the page itself (right-click on an empty part of the page)
+                bool plainPage = target.Kind == CoreWebView2ContextMenuTargetKind.Page && !target.HasLinkUri && !target.HasSelection && !target.IsEditable;
+                if (plainPage && !AppEnv.IsHome(pageUrl) && Uri.TryCreate(pageUrl, UriKind.Absolute, out var pu) && (pu.Scheme == "http" || pu.Scheme == "https"))
+                {
+                    int at = IndexOf("inspectElement");
+                    if (at < 0) at = items.Count;
+                    var add = new List<CoreWebView2ContextMenuItem>
                     {
-                        var go = env.CreateContextMenuItem("Go to “" + shown + "”", null, CoreWebView2ContextMenuItemKind.Command);
-                        go.CustomItemSelected += (o, a) => BeginInvoke((Action)(() => AddTab(asUrl, true, tabStrip.Tabs.IndexOf(tab) + 1)));
-                        items.Insert(at++, go);
-                    }
-                    var search = env.CreateContextMenuItem("Search " + AppSettings.Current.SearchName + " for “" + shown + "”", null, CoreWebView2ContextMenuItemKind.Command);
-                    search.CustomItemSelected += (o, a) => BeginInvoke((Action)(() =>
-                        AddTab(string.Format(AppSettings.Current.SearchTemplate, Uri.EscapeDataString(text)), true, tabStrip.Tabs.IndexOf(tab) + 1)));
-                    items.Insert(at, search);
+                        Sep(),
+                        Cmd("Take screenshot", () => TakeScreenshot(tab)),
+                        Cmd("Copy page address", () => { try { Clipboard.SetText(pageUrl); } catch { } }),
+                        Cmd(Bookmarks.Find(pageUrl) != null ? "Edit bookmark…" : "Bookmark this page…", () => ToggleBookmark()),
+                        Cmd("Translate page", () => AddTab("https://translate.google.com/translate?sl=auto&tl=en&u=" + Uri.EscapeDataString(pageUrl), true, Next())),
+                        Cmd("Open page in private window", () => OpenWindow(pageUrl, true)),
+                        Sep(),
+                        Cmd("View page source", () => AddTab("view-source:" + pageUrl, true, Next())),
+                    };
+                    if (AppSettings.Current.AdBlockEnabled)
+                        add.Add(Cmd("Block element…", () => { try { _ = tab.Core?.ExecuteScriptAsync(AdBlock.PickerScript); } catch { } }));
+                    foreach (var it in add) items.Insert(at++, it);
                 }
             }
             catch { }
+        }
+
+        /// <summary>Saves what's visible in the tab as a PNG in the downloads folder and copies it to the clipboard.</summary>
+        async void TakeScreenshot(BrowserTab tab)
+        {
+            var core = tab.Core;
+            if (core == null) return;
+            try
+            {
+                var ms = new MemoryStream();
+                await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, ms);
+                Directory.CreateDirectory(Downloads.Folder);
+                string name = "Screenshot " + DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss") + ".png";
+                string path = Path.Combine(Downloads.Folder, name);
+                File.WriteAllBytes(path, ms.ToArray());
+                ms.Position = 0;
+                try { using (var img = Image.FromStream(ms)) Clipboard.SetImage(img); } catch { }
+                Downloads.AddSaved(path, tab.Url);
+                ShowDownloadsFlyout();
+            }
+            catch (Exception ex) { Msg.Show(this, "Couldn't take the screenshot.\n\n" + ex.Message, AppEnv.AppName); }
         }
 
         // ================================================================== address bar suggestions
@@ -1943,6 +2022,12 @@ namespace Swiftlet
         {
             switch (Str(m, "cmd"))
             {
+                case "adblock.hide":
+                {
+                    string site = AdBlock.SiteOf(tab.Url);
+                    AdBlock.AddHideRule(site, Str(m, "selector"));
+                    return;
+                }
                 case "media.play":
                     // a tab started playing sound: pause everything playing in the other tabs
                     if (!AppSettings.Current.PauseOtherTabs) return;
@@ -2284,7 +2369,8 @@ namespace Swiftlet
                 {
                     status = AdBlock.Status, domains = AdBlock.DomainCount, blocked = AdBlock.TotalBlocked,
                     updated = AdBlock.LastUpdate == DateTime.MinValue ? "never" : AdBlock.LastUpdate.ToString("d MMM yyyy, h:mm tt"),
-                    allow = AppSettings.Current.AdBlockAllowSites ?? new List<string>()
+                    allow = AppSettings.Current.AdBlockAllowSites ?? new List<string>(),
+                    hidden = AdBlock.HiddenCount
                 },
                 tor = new { status = TorService.Status, ready = TorService.Ready, installed = TorService.Installed, progress = TorService.Progress }
             });
@@ -2389,6 +2475,7 @@ namespace Swiftlet
                     }
                     break;
                 case "adblock.update": _ = AdBlock.UpdateAsync(); break;
+                case "adblock.hide.clear": AppSettings.Current.AdBlockHidden = new Dictionary<string, List<string>>(); AppSettings.Save(); break;
                 case "adblock.allow.remove": AdBlock.SetAllowed(Str(m, "site"), false); break;
                 case "tor.open": OpenTorWindow(); break;
                 case "tor.stop": TorService.Stop(); OnAdBlockChanged(); break;

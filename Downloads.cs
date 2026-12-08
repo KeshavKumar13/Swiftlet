@@ -109,6 +109,20 @@ namespace Swiftlet
 
         public static void SaveAndNotify() { Save(); Notify(true); }
 
+        /// <summary>Lists a file Swiftlet saved itself (like a screenshot) with the downloads.</summary>
+        public static void AddSaved(string path, string fromUrl)
+        {
+            long size = 0;
+            try { size = new FileInfo(path).Length; } catch { }
+            Items.Insert(0, new DownloadItem
+            {
+                Url = fromUrl, Path = path, Name = System.IO.Path.GetFileName(path), State = "done",
+                Total = size, Received = size, Started = Now, Finished = Now
+            });
+            Save();
+            Notify(true);
+        }
+
         // file types Windows SmartScreen may ask about before they're kept
         static readonly HashSet<string> Risky = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -119,6 +133,7 @@ namespace Swiftlet
 
         /// <summary>Opens the engine's own download panel, where SmartScreen's "Keep" button is.</summary>
         public static DateTime ConfirmAt = DateTime.MinValue;
+        public static DateTime RiskyStartAt = DateTime.MinValue;   // a program started downloading (the engine shows its panel)
 
         public static void Confirm(DownloadItem d)
         {
@@ -174,6 +189,7 @@ namespace Swiftlet
 
             // a question is needed: hold the download until it's answered
             e.Handled = !IsRisky(name); // set before waiting
+            if (!e.Handled) RiskyStartAt = DateTime.Now;
             var deferral = e.GetDeferral();
             owner.BeginInvoke((Action)(() =>
             {
@@ -216,6 +232,7 @@ namespace Swiftlet
             // Swiftlet shows its own panel. Programs and scripts also get the engine's panel, because Windows
             // SmartScreen may ask there whether to keep the file, and the download waits until you answer.
             e.Handled = !IsRisky(target);
+            if (!e.Handled) RiskyStartAt = DateTime.Now;
             var d = Track(op, target, replaceTarget, isPrivate);
             d.Core = core;
             afterStart?.Invoke(d);

@@ -44,6 +44,7 @@ namespace Swiftlet
         // ad blocker
         public bool AdBlockEnabled { get; set; } = true;
         public List<string> AdBlockAllowSites { get; set; } = new List<string>();
+        public Dictionary<string, List<string>> AdBlockHidden { get; set; } = new Dictionary<string, List<string>>(); // "Block element…" rules per site
 
         // built-in YouTube tools
         public bool YtEnabled { get; set; } = false;
