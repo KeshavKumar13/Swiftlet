@@ -346,10 +346,12 @@ namespace Swiftlet
                             if (d.Total <= 0) d.Total = TotalOf(d.Op);
                             var state = d.Op.State;
                             // all bytes are in but the file isn't finished: SmartScreen is waiting for "Keep"
-                            if (state == CoreWebView2DownloadState.InProgress && d.Total > 0 && d.Received >= d.Total)
+                            // (only programs and scripts: other files can take a few seconds while Windows scans them, and
+                            // opening the engine's panel for those would show its own, out-of-date list)
+                            if (state == CoreWebView2DownloadState.InProgress && d.Total > 0 && d.Received >= d.Total && IsRisky(d.Path))
                             {
                                 if (d.FullSince == 0) d.FullSince = Environment.TickCount;
-                                else if (!d.NeedsOk && Environment.TickCount - d.FullSince > 2500)
+                                else if (!d.NeedsOk && Environment.TickCount - d.FullSince > 4000)
                                 {
                                     d.NeedsOk = true;
                                     Notify(true);

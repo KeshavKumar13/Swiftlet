@@ -100,6 +100,7 @@ namespace Swiftlet
             ToolStripManager.Renderer = new FlatRenderer(); // menus and context menus get the flat look
             StartPosition = AllWindows.Count == 0 ? FormStartPosition.CenterScreen : FormStartPosition.WindowsDefaultLocation;
             Size = new Size(S(1280), S(820));
+            WindowState = FormWindowState.Maximized; // windows open maximized, like Chrome; the restore button makes them smaller
             Icon = Theme.AppIcon ?? Icon;
 
             BuildToolbar();
@@ -1223,6 +1224,7 @@ namespace Swiftlet
                 var w = new BrowserForm(url, isPrivate, false, isTor)
                 {
                     StartPosition = FormStartPosition.Manual,
+                    WindowState = FormWindowState.Normal, // a torn-off tab opens where it was dropped
                     Size = WindowState == FormWindowState.Normal ? Size : new Size(S(1100), S(760))
                 };
                 var wa = Screen.FromPoint(screen).WorkingArea;
