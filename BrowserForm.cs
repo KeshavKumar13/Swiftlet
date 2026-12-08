@@ -122,6 +122,7 @@ namespace Swiftlet
             tabStrip.TabCloseClicked += t => CloseTab(t);
             tabStrip.NewTabClicked += () => NewTab();
             tabStrip.TabsReordered += () => ScheduleSessionSave();
+            StartEnginePanelWatch();
             tabStrip.TabTornOff += (t, pt) => TearOff(t, pt);
             tabStrip.WindowDragRequested += DragWindowByTab;
             tabStrip.TabDraggedOutside += pt =>
@@ -1352,6 +1353,7 @@ namespace Swiftlet
                 UpdateZoomBadge();
                 ShowZoomBubble(); // Ctrl+wheel, Ctrl+plus/minus, or the bubble's buttons
             };
+            HookEngineKeys(tab);
             // the engine's own download panel (shown for programs, where SmartScreen asks "Keep?").
             // Watch it first: placing it is a separate step that older engines may refuse.
             try
@@ -1670,6 +1672,58 @@ namespace Swiftlet
                 address.Text = "";
                 Current?.View?.Focus();
             }
+        }
+
+        // ================================================================== the engine's own download panel
+
+        /// <summary>
+        /// Ctrl+J pressed inside a page would open the engine's own (Edge) download list. Catch it first and show
+        /// Swiftlet's Downloads page. The control doesn't expose the key event, so it's reached by reflection.
+        /// </summary>
+        void HookEngineKeys(BrowserTab tab)
+        {
+            try
+            {
+                var field = typeof(WebView2).GetFields(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                    .FirstOrDefault(f => f.FieldType == typeof(CoreWebView2Controller));
+                if (!(field?.GetValue(tab.View) is CoreWebView2Controller ctl)) return;
+                ctl.AcceleratorKeyPressed += (s, e) =>
+                {
+                    if (e.KeyEventKind != CoreWebView2KeyEventKind.KeyDown) return;
+                    var mods = Control.ModifierKeys;
+                    if (e.VirtualKey == (uint)Keys.J && mods == Keys.Control)
+                    {
+                        e.Handled = true;
+                        BeginInvoke((Action)(() => OpenSingleton(AppEnv.DownloadsUrl)));
+                    }
+                };
+            }
+            catch { }
+        }
+
+        System.Windows.Forms.Timer enginePanelTimer;
+
+        /// <summary>
+        /// Safety net: every half second, close the engine's download panel in the current tab unless a program
+        /// is waiting for SmartScreen's "Keep" there. (Its "opened" event doesn't always arrive.)
+        /// </summary>
+        void StartEnginePanelWatch()
+        {
+            enginePanelTimer = new System.Windows.Forms.Timer { Interval = 500 };
+            enginePanelTimer.Tick += (s, e) =>
+            {
+                var core = Current?.Core;
+                if (core == null) return;
+                try
+                {
+                    if (!core.IsDefaultDownloadDialogOpen) return;
+                    bool waitingForKeep = Downloads.Items.Any(d => d.NeedsOk && d.Core == core && d.State == "progress");
+                    if (!waitingForKeep && (DateTime.Now - Downloads.ConfirmAt).TotalSeconds > 3) core.CloseDefaultDownloadDialog();
+                }
+                catch { }
+            };
+            enginePanelTimer.Start();
+            FormClosed += (s, e) => enginePanelTimer.Dispose();
         }
 
         // ================================================================== right-click menu additions
