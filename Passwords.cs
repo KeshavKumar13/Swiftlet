@@ -329,6 +329,7 @@ function isLoginField(el){
   return pwFields().some(function(p){ return userFor(p) === el; });
 }
 function report(el){
+  if (window.__swFilling) return; // filling moves the focus between the fields: no picker for that
   var r = el.getBoundingClientRect();
   chrome.webview.postMessage({ cmd: 'pw.focus', x: r.left, y: r.bottom, w: r.width, dpr: window.devicePixelRatio || 1 });
 }
@@ -342,8 +343,9 @@ window.__swiftletFill = function(user, pass){
   var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
   function put(el, v){ el.focus(); setter.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }
   var u = userFor(pw);
-  if (u && user) put(u, user);
-  put(pw, pass);
+  window.__swFilling = true;
+  try { if (u && user) put(u, user); put(pw, pass); }
+  finally { setTimeout(function(){ window.__swFilling = false; }, 400); }
   return true;
 };
 function capture(root){

@@ -27,7 +27,8 @@ namespace Swiftlet
         // ad blocker
         public bool AdFilterOn;
         public string AdScriptId, AdSite, MainNavUri;
-        public int AdsBlocked;      // address being opened (shown right away, before the page answers)
+        public int AdsBlocked;
+        public bool PlayingAudio, Muted;   // shown as a speaker on the tab; click it to mute
 
         public string Url => Navigating ?? (Core != null ? Core.Source : PendingUrl);
     }

@@ -45,6 +45,8 @@ You can also check any time from **⋯ → Check for updates**, or turn automati
 - Chrome-style tabs. Drag them to reorder, drag one out to open it in its own window, or drag it onto another window's tabs to move it there.
 - A clean New Tab page with search, shortcuts and themes.
 - Suggestions as you type in the address bar and on the New Tab page: it completes sites you visit, matches your history and bookmarks, and shows your search engine's suggestions.
+- Right-click a tab to reload, duplicate, mute, move it to a new window, or close other tabs / tabs to the right. A speaker shows on tabs playing sound; click it to mute.
+- Right-click a bookmark to open it in a new tab, new window or private window, or copy its link; right-click a folder to open all of it in tabs, a new window or a private window.
 - A full right-click menu: open links in a new tab, window or private window; search, translate or go to selected text; open images or search them with Google Lens; take a screenshot, translate the page, view its source, or **Block element…** to hide any part of a site for good.
 - Find on page, zoom with a % indicator, full screen and printing.
 - **On startup:** open the New Tab page, continue where you left off, or open your home page.
@@ -107,7 +109,7 @@ Optional built-in controls, turned on in **Settings → YouTube**:
 | New tab / new window | Ctrl+T / Ctrl+N |
 | New private window | Ctrl+Shift+N |
 | New Tor window | Ctrl+Shift+U |
-| Close tab | Ctrl+W |
+| Close tab / close window | Ctrl+W / Ctrl+Shift+W |
 | Reopen closed tab | Ctrl+Shift+T |
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab |
 | Bookmark this page | Ctrl+D |
@@ -119,7 +121,10 @@ Optional built-in controls, turned on in **Settings → YouTube**:
 | Zoom in / out / reset | Ctrl + / Ctrl − / Ctrl+0 (or Ctrl + mouse wheel) |
 | Focus the address bar | Ctrl+L or Alt+D |
 | Reload | F5 or Ctrl+R |
-| Full screen | F11 |
+| Full screen | F11 (Esc to leave) |
+| Print | Ctrl+P |
+| View page source | Ctrl+U |
+| Clear browsing data | Ctrl+Shift+Delete |
 
 ## Your data
 

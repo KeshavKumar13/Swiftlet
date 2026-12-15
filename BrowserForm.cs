@@ -121,6 +121,8 @@ namespace Swiftlet
             tabStrip.IsPrivate = isPrivate;
             tabStrip.TabClicked += t => SelectTab(t);
             tabStrip.TabCloseClicked += t => CloseTab(t);
+            tabStrip.TabAudioClicked += t => { try { if (t.Core != null) t.Core.IsMuted = !t.Core.IsMuted; } catch { } };
+            tabStrip.TabRightClicked += (t, pt) => ShowTabMenu(t, pt);
             tabStrip.NewTabClicked += () => NewTab();
             tabStrip.TabsReordered += () => ScheduleSessionSave();
             StartEnginePanelWatch();
@@ -983,17 +985,16 @@ namespace Swiftlet
             Sounds.Pop();
         }
 
-        void OpenAll(Bookmark folder, bool privateWindow)
+        void OpenAll(Bookmark folder, bool privateWindow) => OpenAll(folder, privateWindow ? "private" : "tabs");
+
+        /// <summary>Opens a folder's bookmarks (up to 30): as tabs here, in a new window, or in a private window.</summary>
+        void OpenAll(Bookmark folder, string where)
         {
-            var links = Bookmarks.Links(folder).Take(30).ToList();
+            var links = Bookmarks.Links(folder).Take(30).Select(b => b.Url).Where(u => !string.IsNullOrEmpty(u)).ToList();
             if (links.Count == 0) return;
-            if (privateWindow)
-            {
-                var w = new BrowserForm(links[0].Url, true, false);
-                SwiftletContext.Show(w);
-                return;
-            }
-            foreach (var b in links) AddTab(b.Url, false);
+            if (where == "tabs") { foreach (var u in links) AddTab(u, false); return; }
+            var lines = links.Select((u, i) => (i == 0 ? "*" : "") + u).ToList(); // the first one is shown, the rest load when opened
+            SwiftletContext.Show(new BrowserForm(null, where == "private", false) { initialTabs = lines });
         }
 
         /// <summary>Right-click menu for a bookmark or folder (bar, folder popup).</summary>
@@ -1005,7 +1006,9 @@ namespace Swiftlet
             if (n.IsFolder)
             {
                 int count = Bookmarks.Links(n).Count();
-                cms.Items.Add(Item("Open all (" + Math.Min(count, 30) + ")", null, (s, e) => { done(); OpenAll(n, false); }));
+                cms.Items.Add(Item("Open all (" + Math.Min(count, 30) + ")", null, (s, e) => { done(); OpenAll(n, "tabs"); }));
+                cms.Items.Add(Item("Open all in new window", null, (s, e) => { done(); OpenAll(n, "window"); }));
+                cms.Items.Add(Item("Open all in private window", null, (s, e) => { done(); OpenAll(n, "private"); }));
                 cms.Items.Add(new ToolStripSeparator());
                 cms.Items.Add(Item("New folder inside…", null, (s, e) =>
                 {
@@ -1034,7 +1037,9 @@ namespace Swiftlet
             {
                 cms.Items.Add(Item("Open", null, (s, e) => { done(); OpenBookmark(n, false); }));
                 cms.Items.Add(Item("Open in new tab", null, (s, e) => { done(); AddTab(n.Url, true, tabStrip.Tabs.IndexOf(Current) + 1); }));
+                cms.Items.Add(Item("Open in new window", null, (s, e) => { done(); SwiftletContext.Show(new BrowserForm(n.Url, false, false)); }));
                 cms.Items.Add(Item("Open in private window", null, (s, e) => { done(); OpenWindow(n.Url, true); }));
+                cms.Items.Add(Item("Copy link", null, (s, e) => { done(); try { Clipboard.SetText(n.Url); } catch { } }));
                 cms.Items.Add(new ToolStripSeparator());
                 cms.Items.Add(Item("Edit…", null, (s, e) => { done(); BookmarkDialog.Show(this, n, false); }));
                 cms.Items.Add(Item("Delete", null, (s, e) => { done(); Bookmarks.Remove(n); }));
@@ -1088,6 +1093,102 @@ namespace Swiftlet
             !string.IsNullOrEmpty(url) && !AppEnv.IsHome(url) &&
             (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
              url.StartsWith("file:", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>Right-click on a tab (or on the empty part of the tab strip), like Chrome.</summary>
+        void ShowTabMenu(BrowserTab t, Point screen)
+        {
+            var cms = new ContextMenuStrip();
+            PopupGuard.Watch(cms);
+            if (t == null)
+            {
+                cms.Items.Add(Item("New tab", "Ctrl+T", (s, e) => NewTab()));
+                cms.Items.Add(Item("Reopen closed tab", "Ctrl+Shift+T", (s, e) => ReopenClosedTab()));
+                if (!isPrivate) cms.Items.Add(Item("Bookmark all tabs…", null, (s, e) => BookmarkAllTabs()));
+            }
+            else
+            {
+                int i = tabStrip.Tabs.IndexOf(t);
+                cms.Items.Add(Item("New tab to the right", null, (s, e) => AddTab(AppEnv.NewTabUrl, true, tabStrip.Tabs.IndexOf(t) + 1)));
+                cms.Items.Add(new ToolStripSeparator());
+                cms.Items.Add(Item("Reload", "Ctrl+R", (s, e) => { if (t.Core != null) t.Core.Reload(); else SelectTab(t); }));
+                cms.Items.Add(Item("Duplicate", null, (s, e) => { if (!string.IsNullOrEmpty(t.Url)) AddTab(t.Url, true, tabStrip.Tabs.IndexOf(t) + 1); }));
+                cms.Items.Add(Item(t.Muted ? "Unmute tab" : "Mute tab", null, (s, e) => { try { if (t.Core != null) t.Core.IsMuted = !t.Core.IsMuted; } catch { } }));
+                if (!isPrivate && Bookmarkable(t.Url))
+                    cms.Items.Add(Item(Bookmarks.Find(t.Url) != null ? "Edit bookmark…" : "Bookmark tab…", null, (s, e) => { SelectTab(t); ToggleBookmark(); }));
+                cms.Items.Add(new ToolStripSeparator());
+                if (tabStrip.Tabs.Count > 1)
+                    cms.Items.Add(Item("Move tab to new window", null, (s, e) =>
+                    {
+                        string url = t.Url;
+                        if (string.IsNullOrEmpty(url)) return;
+                        SwiftletContext.Show(new BrowserForm(url, isPrivate, false, isTor));
+                        CloseTab(t);
+                    }));
+                cms.Items.Add(new ToolStripSeparator());
+                cms.Items.Add(Item("Close tab", "Ctrl+W", (s, e) => CloseTab(t)));
+                if (tabStrip.Tabs.Count > 1)
+                {
+                    cms.Items.Add(Item("Close other tabs", null, (s, e) => { foreach (var x in tabStrip.Tabs.Where(x => x != t).ToList()) CloseTab(x); }));
+                    if (i < tabStrip.Tabs.Count - 1)
+                        cms.Items.Add(Item("Close tabs to the right", null, (s, e) =>
+                        {
+                            int at = tabStrip.Tabs.IndexOf(t);
+                            foreach (var x in tabStrip.Tabs.Skip(at + 1).ToList()) CloseTab(x);
+                        }));
+                }
+                cms.Items.Add(new ToolStripSeparator());
+                cms.Items.Add(Item("Reopen closed tab", "Ctrl+Shift+T", (s, e) => ReopenClosedTab()));
+            }
+            cms.Closed += (s, e) => BeginInvoke((Action)cms.Dispose);
+            cms.Show(screen);
+        }
+
+        /// <summary>Puts every open tab in a new bookmarks folder (named with today's date unless you change it).</summary>
+        void BookmarkAllTabs()
+        {
+            var tabs = tabStrip.Tabs.Where(x => Bookmarkable(x.Url)).ToList();
+            if (tabs.Count == 0) return;
+            string name = InputBox.Show(this, "Bookmark all tabs", "Folder name:", "Save", "Tabs " + DateTime.Now.ToString("d MMM yyyy"));
+            if (string.IsNullOrWhiteSpace(name)) return;
+            var folder = Bookmarks.CreateFolder(Bookmarks.Root, name.Trim());
+            foreach (var x in tabs) Bookmarks.Add(x.Title, x.Url, x.Favicon, folder);
+        }
+
+        int crashReloads;
+        DateTime lastCrash;
+
+        /// <summary>A page (or the whole engine) stopped: reload it, like Chrome's "Aw, Snap!" page offers.</summary>
+        void OnEngineFailed(BrowserTab tab, CoreWebView2ProcessFailedEventArgs e)
+        {
+            var kind = e.ProcessFailedKind; // read now: the event's details aren't valid later
+            BeginInvoke((Action)(() =>
+            {
+                if (IsDisposed || tab.Closed) return;
+                if (kind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+                {
+                    if (Msg.Show(this, "The page engine stopped unexpectedly. Restart Swiftlet now? Your tabs will come back.",
+                            AppEnv.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                        Updater.Restart();
+                    return;
+                }
+                if (kind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                {
+                    int pick = Msg.Choose(this, "“" + (tab.Title ?? "This page") + "” isn't responding.", AppEnv.AppName, MessageBoxIcon.Warning, "Reload", "Wait");
+                    if (pick == 0) try { tab.Core?.Reload(); } catch { }
+                    return;
+                }
+                if (kind == CoreWebView2ProcessFailedKind.RenderProcessExited || kind == CoreWebView2ProcessFailedKind.FrameRenderProcessExited)
+                {
+                    // reload once by itself; if it keeps crashing, ask
+                    if ((DateTime.Now - lastCrash).TotalSeconds > 30) crashReloads = 0;
+                    lastCrash = DateTime.Now;
+                    if (kind == CoreWebView2ProcessFailedKind.RenderProcessExited && crashReloads++ < 1) { try { tab.Core?.Reload(); } catch { } return; }
+                    if (kind == CoreWebView2ProcessFailedKind.RenderProcessExited &&
+                        Msg.Choose(this, "“" + (tab.Title ?? "This page") + "” keeps crashing.", AppEnv.AppName, MessageBoxIcon.Warning, "Reload", "Leave it") == 0)
+                        try { tab.Core?.Reload(); } catch { }
+                }
+            }));
+        }
 
         void ToggleBookmark()
         {
@@ -1391,6 +1492,14 @@ namespace Swiftlet
             try { core.SetVirtualHostNameToFolderMapping(AppEnv.HomeHost, AppEnv.PagesDir, CoreWebView2HostResourceAccessKind.Allow); } catch { }
             ApplyCoreSettings(core);
 
+            // a speaker on the tab while it plays sound; click it to mute the tab
+            try
+            {
+                core.IsDocumentPlayingAudioChanged += (s, e) => { tab.PlayingAudio = core.IsDocumentPlayingAudio; tabStrip.Invalidate(); };
+                core.IsMutedChanged += (s, e) => { tab.Muted = core.IsMuted; tabStrip.Invalidate(); };
+            }
+            catch { }
+            core.ProcessFailed += (s, e) => OnEngineFailed(tab, e);
             core.DocumentTitleChanged += (s, e) =>
             {
                 tab.Title = string.IsNullOrWhiteSpace(core.DocumentTitle) ? TitleFromUrl(core.Source) : core.DocumentTitle;
@@ -2095,6 +2204,7 @@ namespace Swiftlet
                 case "pw.focus":
                     {
                         if (tab != Current || tab.Core == null) return;
+                        if ((DateTime.Now - filledAt).TotalMilliseconds < 800) return; // the fill itself moves the focus: don't pop up again
                         var creds = Vault.For(source);
                         if (creds.Count == 0) return;
                         double dpr = Num(m, "dpr", 1);
@@ -2130,7 +2240,7 @@ namespace Swiftlet
             int x = Math.Max(wa.Left, Math.Min(screenPoint.X, wa.Right - picker.Width));
             int y = screenPoint.Y + picker.Height > wa.Bottom ? screenPoint.Y - picker.Height - S(40) : screenPoint.Y;
             picker.Location = new Point(x, y);
-            picker.Picked += c => { ClosePicker(); FillCredential(tab, c); };
+            picker.Picked += c => { ClosePicker(); filledAt = DateTime.Now; FillCredential(tab, c); };
             picker.ManageClicked += () => { ClosePicker(); OpenSingleton(AppEnv.PasswordsUrl); };
             picker.Show(this);
         }
@@ -2144,13 +2254,19 @@ namespace Swiftlet
             p.Dispose();
         }
 
+        DateTime filledAt = DateTime.MinValue;
+
         void ClosePickerSoon()
         {
+            // close the picker that's showing now: moving from the username to the password field shows a new
+            // picker right after, and that one must stay (this used to close it, so a second click was needed)
+            var which = picker;
+            if (which == null) return;
             var t = new System.Windows.Forms.Timer { Interval = 300 };
             t.Tick += (s, e) =>
             {
                 t.Stop(); t.Dispose();
-                if (picker != null && !picker.Bounds.Contains(Cursor.Position)) ClosePicker();
+                if (picker == which && !which.IsDisposed && !which.Bounds.Contains(Cursor.Position)) ClosePicker();
             };
             t.Start();
         }
@@ -2930,6 +3046,19 @@ namespace Swiftlet
                 case Keys.Control | Keys.PageUp: CycleTab(-1); return true;
                 case Keys.F11: SetFullscreen(!fullscreen); return true;
                 case Keys.Control | Keys.J: OpenSingleton(AppEnv.DownloadsUrl); return true;
+                case Keys.Control | Keys.U:
+                    if (Current?.Url != null && Current.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) AddTab("view-source:" + Current.Url, true, tabStrip.Tabs.IndexOf(Current) + 1);
+                    return true;
+                case Keys.Control | Keys.Shift | Keys.Delete: OpenSingleton(AppEnv.SettingsUrl + "#privacy"); return true;
+                case Keys.Control | Keys.Shift | Keys.W: Close(); return true;
+                case Keys.Control | Keys.P: try { Current?.Core?.ShowPrintUI(CoreWebView2PrintDialogKind.Browser); } catch { } return true;
+                case Keys.Control | Keys.Oemplus:
+                case Keys.Control | Keys.Add: StepZoom(1); return true;
+                case Keys.Control | Keys.OemMinus:
+                case Keys.Control | Keys.Subtract: StepZoom(-1); return true;
+                case Keys.Control | Keys.D0:
+                case Keys.Control | Keys.NumPad0: StepZoom(0); return true;
+                case Keys.Escape when fullscreen && !(Current?.Core?.ContainsFullScreenElement ?? false): SetFullscreen(false); return true;
                 case Keys.Control | Keys.D: ToggleBookmark(); return true;
                 case Keys.Control | Keys.Shift | Keys.B: ToggleBookmarkBar(); return true;
                 case Keys.Control | Keys.H: OpenSingleton(AppEnv.HistoryUrl); return true;

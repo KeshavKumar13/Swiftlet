@@ -505,6 +505,8 @@ namespace Swiftlet
         int dropMarkerIndex = -1;                        // another window's tab is being dragged over this strip
         public event Action<BrowserTab> TabClicked;
         public event Action<BrowserTab> TabCloseClicked;
+        public event Action<BrowserTab> TabAudioClicked;            // the speaker icon: mute / unmute
+        public event Action<BrowserTab, Point> TabRightClicked;     // tab = null: the empty part of the strip
         public event Action NewTabClicked;
         public event Action TabsReordered;
         /// <summary>A tab was dragged out of the strip and dropped (screen point): open it in another window.</summary>
@@ -635,6 +637,17 @@ namespace Swiftlet
 
         public void ShowDropMarker(Point screen) { int i = DropIndexAt(screen); if (i != dropMarkerIndex) { dropMarkerIndex = i; Invalidate(); } }
         public void ClearDropMarker() { if (dropMarkerIndex != -1) { dropMarkerIndex = -1; Invalidate(); } }
+
+        bool ShowAudio(int i) => (Tabs[i].PlayingAudio || Tabs[i].Muted) && TabRect(i).Width >= S(110);
+
+        /// <summary>The speaker on a tab that's playing sound (or muted), just left of the close button.</summary>
+        Rectangle AudioRect(int i)
+        {
+            var r = TabRect(i);
+            int s = S(20);
+            int right = ShowClose(i) ? CloseRect(r).Left - S(2) : r.Right - S(10);
+            return new Rectangle(right - s, r.Top + (r.Height - s) / 2, s, s);
+        }
 
         Rectangle CloseRect(Rectangle r)
         {
@@ -813,6 +826,14 @@ namespace Swiftlet
             var cr = CloseRect(r);
             int textLeft = ir.Right + S(8);
             int textRight = showClose ? cr.Left - S(4) : r.Right - S(8);
+            if (ShowAudio(i))
+            {
+                var ar = AudioRect(i);
+                textRight = ar.Left - S(2);
+                if (i == hover && hoverAudio) Theme.Fill(g, Theme.Pressed, ar, ar.Width / 2f);
+                TextRenderer.DrawText(g, t.Muted ? "\uE74F" : "\uE767", audioFont, ar, t.Muted ? Theme.CloseRed : Theme.TextMuted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
             if (textRight > textLeft)
             {
                 TextRenderer.DrawText(g, t.Title ?? "", Font,
@@ -836,6 +857,9 @@ namespace Swiftlet
         }
 
         float S(float v) => (float)(v * DeviceDpi / 96.0);
+        Font audioFont => audioFontCache ?? (audioFontCache = Theme.Icons(9.5f));
+        Font audioFontCache;
+        bool hoverAudio;
 
         /// <summary>Rounded top corners plus the outward "flare" curves at the bottom, like Chrome.</summary>
         static GraphicsPath ChromeTabShape(Rectangle r, int rad)
@@ -897,6 +921,8 @@ namespace Swiftlet
             }
             int h = HitTab(e.Location);
             bool hc = h >= 0 && ShowClose(h) && CloseRect(TabRect(h)).Contains(e.Location);
+            bool hau = h >= 0 && ShowAudio(h) && AudioRect(h).Contains(e.Location);
+            if (hau != hoverAudio) { hoverAudio = hau; Invalidate(); }
             bool hn = NewHit(e.Location);
             int hcap = HitCaption(e.Location);
             int ha = !Overflow ? -1 : ArrowRect(0).Contains(e.Location) ? 0 : ArrowRect(1).Contains(e.Location) ? 1 : ArrowRect(2).Contains(e.Location) ? 2 : -1;
@@ -941,6 +967,8 @@ namespace Swiftlet
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
+            int ha = HitTab(e.Location);
+            if (ha >= 0 && ShowAudio(ha) && AudioRect(ha).Contains(e.Location)) { TabAudioClicked?.Invoke(Tabs[ha]); return; }
             pressedCaption = HitCaption(e.Location);
             if (pressedCaption >= 0) { Invalidate(); return; }
             if (Overflow)
@@ -1004,6 +1032,8 @@ namespace Swiftlet
             {
                 var t = Tabs[h]; hover = -1; TabCloseClicked?.Invoke(t);
             }
+            else if (e.Button == MouseButtons.Right && HitCaption(e.Location) < 0)
+                TabRightClicked?.Invoke(h >= 0 ? Tabs[h] : null, PointToScreen(e.Location));
         }
     }
 
