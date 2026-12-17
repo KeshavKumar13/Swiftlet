@@ -11,7 +11,7 @@
     <Prefer32Bit>false</Prefer32Bit>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\swiftlet.ico</ApplicationIcon>
-    <Version>1.0.22</Version>
+    <Version>1.0.23</Version>
     <Product>Swiftlet Browser</Product>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <DebugType>none</DebugType>
@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2792.45" />
+    <!-- Windows' own text recognition (reads text in pictures for "Translate image") -->
+    <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.19041.1" />
   </ItemGroup>
 
   <!-- The release workflow passes -p:UpdateRepo=owner/repo so installed copies know where to look for updates. -->
@@ -35,6 +37,8 @@
     <EmbeddedResource Include="Home\downloads.html" LogicalName="downloads.html" />
     <EmbeddedResource Include="Assets\logo.png" LogicalName="logo.png" />
     <EmbeddedResource Include="Assets\swiftlet.ico" LogicalName="swiftlet.ico" />
+    <EmbeddedResource Include="Assets\translate.js" LogicalName="translate.js" />
+    <EmbeddedResource Include="Assets\chatexport.js" LogicalName="chatexport.js" />
   </ItemGroup>
 
   <ItemGroup>

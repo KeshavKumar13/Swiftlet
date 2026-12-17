@@ -1391,7 +1391,7 @@ namespace Swiftlet
             }
             bool open = item is ToolStripDropDownItem dd && dd.DropDown.Visible;
             if (item.Pressed || open) Theme.Fill(e.Graphics, Theme.Pressed, r, Math.Min(r.Width, r.Height) / 2);
-            else if (item.Selected && item.Enabled) Theme.Fill(e.Graphics, Theme.Hover, r, Math.Min(r.Width, r.Height) / 2);
+            else if ((item.Selected && item.Enabled) || (item is ToolStripButton tb && tb.Checked)) Theme.Fill(e.Graphics, Theme.Hover, r, Math.Min(r.Width, r.Height) / 2);
         }
 
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)

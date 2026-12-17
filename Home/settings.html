@@ -82,6 +82,7 @@
     <a href="#tor">Tor (anonymous)</a>
     <a href="#downloads">Downloads</a>
     <a href="#virustotal">VirusTotal</a>
+    <a href="#translate">Translate &amp; AI chats</a>
     <a href="#youtube">YouTube</a>
     <a href="#backup">Backup &amp; restore</a>
     <a href="#privacy">Privacy</a>
@@ -335,6 +336,27 @@
           <select id="vtMax">
             <option value="32">32 MB</option><option value="100">100 MB</option><option value="200">200 MB</option><option value="650">650 MB (VirusTotal maximum)</option>
           </select>
+        </div>
+      </div>
+    </section>
+
+    <section id="translate">
+      <h2>Translate &amp; AI chats</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Translate button</div>
+            <div class="sub">Shows the translate button next to the address bar. Click it to see the whole page in English; click again for the original. It turns blue on pages that aren't in English. Right-click selected text or a picture for “Translate to English”.</div></div>
+          <label class="switch"><input type="checkbox" data-yt="TranslateButton" data-always="1"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Always translate pages that aren't in English</div>
+            <div class="sub">Pages in other languages turn into English as they open. The page's text is sent to Microsoft's translator (or Google's if Microsoft's doesn't answer). Never in Tor windows.</div></div>
+          <label class="switch"><input type="checkbox" data-yt="TranslateAlways" data-always="1"><span></span></label>
+        </div>
+        <div class="item">
+          <div class="text"><div class="label">Save chat button on ChatGPT, Claude and Grok</div>
+            <div class="sub">Saves the whole conversation, every message from the first, as PDF, a web page, Markdown or text</div></div>
+          <label class="switch"><input type="checkbox" data-yt="ChatSaveButton" data-always="1"><span></span></label>
         </div>
       </div>
     </section>

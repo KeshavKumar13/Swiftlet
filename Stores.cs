@@ -71,6 +71,9 @@ namespace Swiftlet
         public int YtContrast { get; set; } = 100;
         public int YtSaturation { get; set; } = 100;
         public bool PauseOtherTabs { get; set; } = true;      // a tab starting video/audio pauses the others
+        public bool TranslateButton { get; set; } = true;     // the translate button in the toolbar
+        public bool TranslateAlways { get; set; } = false;    // translate every page that isn't in English
+        public bool ChatSaveButton { get; set; } = true;      // the Save chat button on ChatGPT, Claude and Grok
         public bool SavePasswords { get; set; } = true;
         public bool Autofill { get; set; } = true;
         public string UpdateRepo { get; set; } = "";           // GitHub "owner/repo"; empty = the repo this build came from

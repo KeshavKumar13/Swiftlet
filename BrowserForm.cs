@@ -264,7 +264,23 @@ namespace Swiftlet
             PopupGuard.Watch(adBtn.DropDown);
             adBtn.DropDownItems.Add(new ToolStripMenuItem("…"));
             adBtn.DropDownOpening += (s, e) => BuildAdMenu();
-            toolbar.Items.AddRange(new ToolStripItem[] { privateLabel, storeBtn, updateBtn, downloadsBtn, adBtn, extMenuBtn, mainMenuBtn });
+            chatBtn = new ToolStripButton("\uE74E")
+            {
+                Font = GlyphFont, AutoToolTip = false, AutoSize = false, Size = new Size(S(34), S(34)),
+                Margin = new Padding(S(1), 0, S(1), 0), Visible = false, ToolTipText = "Save this whole chat (PDF, web page, Markdown or text)"
+            };
+            chatBtn.Click += (s, e) => SaveChat();
+            translateBtn = new ToolStripButton("\uE8C1")
+            {
+                Font = GlyphFont, AutoToolTip = false, AutoSize = false, Size = new Size(S(34), S(34)),
+                Margin = new Padding(S(1), 0, S(1), 0), Visible = false
+            };
+            translateBtn.MouseUp += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Right) ShowTranslateMenu();
+                else if (e.Button == MouseButtons.Left) BeginInvoke((Action)(() => TranslatePage(Current, "toggle")));
+            };
+            toolbar.Items.AddRange(new ToolStripItem[] { privateLabel, storeBtn, updateBtn, chatBtn, translateBtn, downloadsBtn, adBtn, extMenuBtn, mainMenuBtn });
             UpdateAdButton();
             UpdateDownloadsButton();
         }
@@ -537,6 +553,18 @@ namespace Swiftlet
             };
             m.Add(new ToolStripSeparator());
             m.Add(Item("Find on page…", "Ctrl+F", (s, e) => ShowFind()));
+            var trPage = Item("Translate page to English", null, (s, e) => TranslatePage(Current, "toggle"));
+            var trArea = Item("Translate an area or picture…", null, (s, e) => StartAreaPick(Current));
+            var saveChat = Item("Save this whole chat…", null, (s, e) => SaveChat());
+            if (!isTor) { m.Add(trPage); m.Add(trArea); }
+            m.Add(saveChat);
+            mainMenuBtn.DropDownOpening += (s, e) =>
+            {
+                bool web = CanTranslate(Current);
+                trPage.Visible = trArea.Visible = web && !isTor;
+                trPage.Text = Current != null && Current.TrOn ? "Show original (undo translation)" : "Translate page to English";
+                saveChat.Visible = ChatExport.SiteOf(Current?.Url) != null;
+            };
             m.Add(Item("Zoom in", "Ctrl++", (s, e) => StepZoom(1)));
             m.Add(Item("Zoom out", "Ctrl+−", (s, e) => StepZoom(-1)));
             m.Add(Item("Reset zoom", "Ctrl+0", (s, e) => StepZoom(0)));
@@ -1520,6 +1548,8 @@ namespace Swiftlet
             };
             // login helper (offers saved passwords, notices new ones); runs in every web page
             _ = core.AddScriptToExecuteOnDocumentCreatedAsync(Vault.PageScript);
+            // translator (page, selected text, pictures); not in Tor windows, where it would go around Tor
+            if (!isTor) _ = core.AddScriptToExecuteOnDocumentCreatedAsync(Scripts.Translate);
             RegisterYouTubeScript(tab);
             core.WebResourceRequested += (s, e) => OnResourceRequested(tab, e);
             core.ContextMenuRequested += (s, e) => AddContextItems(tab, e);
@@ -1527,6 +1557,8 @@ namespace Swiftlet
             {
                 if (tab == Current) ClosePicker();
                 tab.MainNavUri = e.Uri;
+                tab.TrOn = tab.TrAllowed = tab.TrUi = false;
+                tab.PageLang = null;
                 tab.AdSite = AdBlock.SiteOf(e.Uri);
                 tab.AdsBlocked = 0;
                 if (tab == Current) UpdateAdButton();
@@ -1543,6 +1575,9 @@ namespace Swiftlet
                 tab.Loading = false;
                 tabStrip.LoadingChanged();
                 if (!isPrivate && e.IsSuccess) History.Add(core.Source, core.DocumentTitle);
+                if (e.IsSuccess && !isTor && !AppEnv.IsHome(core.Source) &&
+                    (AppSettings.Current.TranslateAlways || (tab.TrStickySite != null && tab.TrStickySite == AdBlock.SiteOf(core.Source))))
+                    TranslatePage(tab, "auto");
                 if (e.IsSuccess && tab.LoginPass != null) OfferSave(tab);
                 if (tab == Current) UpdateChrome();
             };
@@ -1880,6 +1915,7 @@ namespace Swiftlet
                         top.Add(Cmd("Open image in new tab", () => AddTab(src, false, Next())));
                         top.Add(Cmd("Search image with Google Lens", () => AddTab("https://lens.google.com/uploadbyurl?url=" + Uri.EscapeDataString(src), true, Next())));
                     }
+                    if (!isTor) top.Add(Cmd("Translate image to English", () => TranslateImage(tab)));
                 }
                 if (top.Count > 0)
                 {
@@ -1898,8 +1934,12 @@ namespace Swiftlet
                     if (asUrl != null) items.Insert(at++, Cmd("Go to “" + shown + "”", () => AddTab(asUrl, true, Next())));
                     items.Insert(at++, Cmd("Search " + AppSettings.Current.SearchName + " for “" + shown + "”",
                         () => AddTab(string.Format(AppSettings.Current.SearchTemplate, Uri.EscapeDataString(text)), true, Next())));
-                    items.Insert(at++, Cmd("Translate “" + shown + "”",
-                        () => AddTab("https://translate.google.com/?sl=auto&tl=en&op=translate&text=" + Uri.EscapeDataString(text), true, Next())));
+                    string raw = target.SelectionText.Trim();
+                    if (isTor)
+                        items.Insert(at++, Cmd("Translate “" + shown + "”",
+                            () => AddTab("https://translate.google.com/?sl=auto&tl=en&op=translate&text=" + Uri.EscapeDataString(text), true, Next())));
+                    else
+                        items.Insert(at++, Cmd("Translate “" + shown + "” to English", () => TranslateSelection(tab, raw)));
                 }
 
                 // ---- the page itself (right-click on an empty part of the page)
@@ -1914,11 +1954,17 @@ namespace Swiftlet
                         Cmd("Take screenshot", () => TakeScreenshot(tab)),
                         Cmd("Copy page address", () => { try { Clipboard.SetText(pageUrl); } catch { } }),
                         Cmd(Bookmarks.Find(pageUrl) != null ? "Edit bookmark…" : "Bookmark this page…", () => ToggleBookmark()),
-                        Cmd("Translate page", () => AddTab("https://translate.google.com/translate?sl=auto&tl=en&u=" + Uri.EscapeDataString(pageUrl), true, Next())),
+                        isTor ? Cmd("Translate page", () => AddTab("https://translate.google.com/translate?sl=auto&tl=en&u=" + Uri.EscapeDataString(pageUrl), true, Next()))
+                              : Cmd(tab.TrOn ? "Show original (undo translation)" : "Translate page to English", () => TranslatePage(tab, "toggle")),
                         Cmd("Open page in private window", () => OpenWindow(pageUrl, true)),
+                    };
+                    if (!isTor) add.Add(Cmd("Translate an area or picture to English…", () => StartAreaPick(tab)));
+                    if (ChatExport.SiteOf(pageUrl) != null) add.Add(Cmd("Save this whole chat…", () => SaveChat()));
+                    add.AddRange(new[]
+                    {
                         Sep(),
                         Cmd("View page source", () => AddTab("view-source:" + pageUrl, true, Next())),
-                    };
+                    });
                     if (AppSettings.Current.AdBlockEnabled)
                         add.Add(Cmd("Block element…", () => { try { _ = tab.Core?.ExecuteScriptAsync(AdBlock.PickerScript); } catch { } }));
                     foreach (var it in add) items.Insert(at++, it);
@@ -1946,6 +1992,264 @@ namespace Swiftlet
                 ShowDownloadsFlyout();
             }
             catch (Exception ex) { Msg.Show(this, "Couldn't take the screenshot.\n\n" + ex.Message, AppEnv.AppName); }
+        }
+
+        // ================================================================== translate to English
+
+        ToolStripButton translateBtn, chatBtn;
+        bool chatBusy;
+        static readonly JavaScriptSerializer bigJson = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+        static string Json(object o) => bigJson.Serialize(o);
+
+        /// <summary>An ordinary web page (not Swiftlet's own pages, not a PDF or a file), in a window that isn't a Tor window.</summary>
+        bool CanTranslate(BrowserTab tab)
+        {
+            string url = tab?.Url;
+            return !isTor && tab?.Core != null && url != null && !AppEnv.IsHome(url) &&
+                   (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+        }
+
+        void UpdateTranslateButton()
+        {
+            if (translateBtn == null) return;
+            var t = Current;
+            bool show = AppSettings.Current.TranslateButton && CanTranslate(t);
+            if (translateBtn.Visible != show) translateBtn.Visible = show;
+            if (!show) return;
+            bool foreign = !string.IsNullOrEmpty(t.PageLang) && !t.PageLang.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+            var color = t.TrOn || foreign ? Theme.Accent : Theme.Text;
+            if (translateBtn.ForeColor != color) translateBtn.ForeColor = color;
+            translateBtn.Checked = t.TrOn;
+            translateBtn.ToolTipText = t.TrOn ? "Showing this page in English: click for the original (right-click for more)"
+                                     : foreign ? "This page isn't in English: click to translate it (right-click for more)"
+                                     : "Translate this page to English (right-click for more)";
+        }
+
+        void UpdateChatButton()
+        {
+            if (chatBtn == null) return;
+            bool show = AppSettings.Current.ChatSaveButton && Current?.Core != null && ChatExport.SiteOf(Current.Url) != null;
+            if (chatBtn.Visible != show) chatBtn.Visible = show;
+        }
+
+        void ShowTranslateMenu()
+        {
+            var tab = Current;
+            if (!CanTranslate(tab)) return;
+            var cms = new ContextMenuStrip();
+            PopupGuard.Watch(cms);
+            cms.Items.Add(Item(tab.TrOn ? "Show original" : "Translate this page to English", null, (s, e) => TranslatePage(tab, "toggle")));
+            cms.Items.Add(Item("Translate an area or picture…", null, (s, e) => StartAreaPick(tab)));
+            cms.Items.Add(new ToolStripSeparator());
+            var always = Item("Always translate pages that aren't in English", null, (s, e) =>
+            {
+                AppSettings.Current.TranslateAlways = !AppSettings.Current.TranslateAlways;
+                AppSettings.Save();
+                if (AppSettings.Current.TranslateAlways && !tab.TrOn) TranslatePage(tab, "auto");
+            });
+            always.Checked = AppSettings.Current.TranslateAlways;
+            cms.Items.Add(always);
+            cms.Items.Add(Item("Translation settings", null, (s, e) => OpenSingleton(AppEnv.SettingsUrl + "#translate")));
+            cms.Closed += (s, e) => BeginInvoke((Action)cms.Dispose);
+            var b = translateBtn.Bounds;
+            cms.Show(toolbar, new Point(b.Left, b.Bottom));
+        }
+
+        /// <summary>how: "toggle" (the button), "auto" (only if the page isn't in English), "restore".</summary>
+        void TranslatePage(BrowserTab tab, string how)
+        {
+            if (!CanTranslate(tab)) return;
+            if (how != "restore") tab.TrAllowed = true;
+            string call = how == "auto" ? "auto()" : how == "restore" ? "restore()" : "toggle()";
+            if (how == "toggle" && tab.TrOn) tab.TrStickySite = null;
+            try { _ = tab.Core.ExecuteScriptAsync("window.__swTr&&window.__swTr." + call); } catch { }
+        }
+
+        /// <summary>The page sent a batch of its text: translate it and send the pieces back.</summary>
+        async void OnTranslateRequest(BrowserTab tab, Dictionary<string, object> m)
+        {
+            var core = tab.Core;
+            if (core == null) return;
+            double id = Num(m, "id");
+            var items = m.TryGetValue("items", out var o) && o is object[] a ? a.Select(x => x as string ?? "").ToList() : new List<string>();
+            if (items.Count == 0 || items.Count > 100 || items.Sum(x => x.Length) > 200000) return;
+            string js;
+            try
+            {
+                var r = await Translator.TranslateAsync(items, true);
+                var pieces = items.Select((h, i) => Translator.SplitPieces(h, i < r.Texts.Count ? r.Texts[i] : null)).ToList();
+                js = "window.__swTr&&__swTr.res(" + Json(id) + "," + Json(pieces) + "," + Json(r.Lang ?? "") + "," + Json(Translator.LanguageName(r.Lang)) + ")";
+            }
+            catch (Exception ex) { js = "window.__swTr&&__swTr.fail(" + Json(id) + "," + Json(ex.Message) + ")"; }
+            if (tab.Core == core) try { await core.ExecuteScriptAsync(js); } catch { }
+        }
+
+        async Task<bool> HasTranslator(CoreWebView2 core)
+        {
+            try { return await core.ExecuteScriptAsync("!!window.__swTr") == "true"; } catch { return false; }
+        }
+
+        /// <summary>Right-click → Translate "…" to English: the English appears in a bubble under the selected text.</summary>
+        async void TranslateSelection(BrowserTab tab, string text)
+        {
+            var core = tab.Core;
+            if (core == null || string.IsNullOrWhiteSpace(text)) return;
+            if (text.Length > 5000) text = text.Substring(0, 5000);
+            if (!await HasTranslator(core))
+            {
+                AddTab("https://translate.google.com/?sl=auto&tl=en&op=translate&text=" + Uri.EscapeDataString(text), true, tabStrip.Tabs.IndexOf(tab) + 1);
+                return;
+            }
+            tab.TrUi = true;
+            try { await core.ExecuteScriptAsync("__swTr.bubble(" + Json(text) + ",null,'')"); } catch { }
+            string js;
+            try
+            {
+                var r = await Translator.TranslateAsync(new[] { text }, false);
+                js = "__swTr.bubble(" + Json(text) + "," + Json((r.Texts[0] ?? "").Trim()) + "," + Json(Translator.LanguageName(r.Lang)) + ")";
+            }
+            catch (Exception ex) { js = "__swTr.bubble(" + Json(text) + "," + Json("Couldn't translate this. " + ex.Message) + ",'')"; }
+            if (tab.Core == core) try { await core.ExecuteScriptAsync("window.__swTr&&" + js); } catch { }
+        }
+
+        /// <summary>Right-click on a picture → Translate image to English.</summary>
+        async void TranslateImage(BrowserTab tab)
+        {
+            var core = tab.Core;
+            if (core == null) return;
+            string r = null;
+            try { r = await core.ExecuteScriptAsync("window.__swTr?__swTr.ctxRect():null"); } catch { }
+            var rect = string.IsNullOrEmpty(r) || r == "null" ? null : bigJson.DeserializeObject(r) as Dictionary<string, object>;
+            if (rect == null)
+            {
+                Msg.Show(this, "Scroll so the picture is on the screen, then try again.", AppEnv.AppName);
+                return;
+            }
+            TranslateRegion(tab, rect);
+        }
+
+        /// <summary>Lets you drag a box over any part of the page; its text is then shown in English on top of it.</summary>
+        void StartAreaPick(BrowserTab tab)
+        {
+            if (!CanTranslate(tab)) return;
+            tab.TrPickAt = DateTime.Now;
+            tab.TrUi = true;
+            try { _ = tab.Core.ExecuteScriptAsync("window.__swTr&&__swTr.pick()"); } catch { }
+        }
+
+        /// <summary>
+        /// Reads the text inside a part of the page (rect in CSS pixels of the visible area) with Windows' text recognition,
+        /// translates it and lays the English over the original lines.
+        /// </summary>
+        async void TranslateRegion(BrowserTab tab, Dictionary<string, object> rect)
+        {
+            var core = tab.Core;
+            if (core == null) return;
+            tab.TrUi = true;
+            string rj = Json(rect);
+            Bitmap shot = null;
+            try
+            {
+                await core.ExecuteScriptAsync("window.__swTr&&__swTr.hideUi(true)");
+                await Task.Delay(30);
+                var ms = new MemoryStream();
+                await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, ms);
+                ms.Position = 0;
+                shot = new Bitmap(ms);
+            }
+            catch { }
+            try { await core.ExecuteScriptAsync("window.__swTr&&(__swTr.hideUi(false),__swTr.busy(" + rj + "))"); } catch { }
+
+            string Done(List<Dictionary<string, object>> lines, string from, string note, bool moreLangs) =>
+                "window.__swTr&&__swTr.overlay(" + rj + "," + Json(lines) + "," + Json(from ?? "") + "," + Json(note) + "," + (moreLangs ? "true" : "false") + ")";
+            string js;
+            try
+            {
+                double iw = Num(rect, "iw");
+                if (shot == null || iw <= 0) throw new Exception("Couldn't take a picture of the page.");
+                double scale = shot.Width / iw;
+                var area = Rectangle.Round(new RectangleF((float)(Num(rect, "x") * scale), (float)(Num(rect, "y") * scale),
+                                                          (float)(Num(rect, "w") * scale), (float)(Num(rect, "h") * scale)));
+                List<OcrLine> found;
+                float k;
+                using (var crop = Ocr.Crop(shot, area, out k))
+                {
+                    if (crop == null) throw new Exception("That area is too small.");
+                    try { found = await Ocr.ReadAsync(crop); }
+                    catch (Exception) { throw new Exception("Windows text recognition isn't available on this PC."); }
+                }
+                bool onlyEnglish = Ocr.OnlyEnglish();
+                if (found.Count == 0)
+                {
+                    js = Done(null, "", onlyEnglish
+                        ? "No text found there. Windows on this PC can only read English in pictures: to read Japanese, Hindi, Chinese and other languages, add them in Windows Settings \u203a Time & language \u203a Language & region."
+                        : "No text found there.", onlyEnglish);
+                }
+                else
+                {
+                    var tr = await Translator.TranslateAsync(found.Select(l => l.Text).ToList(), false);
+                    double f = scale * k;
+                    var lines = found.Select((l, i) => new Dictionary<string, object>
+                    {
+                        { "x", Math.Round(l.Box.X / f, 1) }, { "y", Math.Round(l.Box.Y / f, 1) },
+                        { "w", Math.Round(l.Box.Width / f, 1) }, { "h", Math.Max(10, Math.Round(l.Box.Height / f, 1)) },
+                        { "text", (i < tr.Texts.Count && !string.IsNullOrWhiteSpace(tr.Texts[i]) ? tr.Texts[i] : l.Text).Trim() },
+                        { "src", l.Text }
+                    }).ToList();
+                    bool english = (tr.Lang ?? "").StartsWith("en", StringComparison.OrdinalIgnoreCase);
+                    js = Done(lines, Translator.LanguageName(tr.Lang), null, onlyEnglish && english);
+                }
+            }
+            catch (Exception ex) { js = Done(null, "", ex.Message, false); }
+            finally { shot?.Dispose(); }
+            if (tab.Core == core) try { await core.ExecuteScriptAsync(js); } catch { }
+        }
+
+        // ================================================================== save a whole AI chat
+
+        void SaveChat()
+        {
+            var tab = Current;
+            var core = tab?.Core;
+            if (core == null || ChatExport.SiteOf(tab.Url) == null) return;
+            if (chatBusy && (DateTime.Now - tab.ChatPendingAt).TotalSeconds < 90) return;
+            chatBusy = true;
+            tab.ChatPendingAt = DateTime.Now;
+            chatBtn.Enabled = false;
+            chatBtn.ToolTipText = "Reading the chat…";
+            var guard = new System.Windows.Forms.Timer { Interval = 90000 };
+            guard.Tick += (s, e) => { guard.Stop(); guard.Dispose(); if (chatBusy) ChatDone(); };
+            guard.Start();
+            try { _ = core.ExecuteScriptAsync(Scripts.ChatExport); } catch { ChatDone(); }
+        }
+
+        void ChatDone()
+        {
+            chatBusy = false;
+            if (chatBtn == null) return;
+            chatBtn.Enabled = true;
+            chatBtn.ToolTipText = "Save this whole chat (PDF, web page, Markdown or text)";
+        }
+
+        async void OnChatExported(BrowserTab tab, string source, Dictionary<string, object> m)
+        {
+            if ((DateTime.Now - tab.ChatPendingAt).TotalSeconds > 90 || ChatExport.SiteOf(source) == null) return; // nobody asked
+            tab.ChatPendingAt = DateTime.MinValue;
+            ChatDone();
+            string error = Str(m, "error");
+            if (error != null || !(m.TryGetValue("data", out var d) && d is Dictionary<string, object> data))
+            {
+                Msg.Show(this, "Couldn't read this chat.\n\n" + (error ?? "No messages found."), "Save chat", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            try
+            {
+                string path = await ChatExport.SaveAsync(this, data);
+                if (path == null) return;
+                Downloads.AddSaved(path, tab.Url);
+                ShowDownloadsFlyout();
+            }
+            catch (Exception ex) { Msg.Show(this, "Couldn't save the chat.\n\n" + ex.Message, "Save chat", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
 
         // ================================================================== address bar suggestions
@@ -2084,6 +2388,8 @@ namespace Swiftlet
         void UpdateChrome()
         {
             UpdateAdButton();
+            UpdateTranslateButton();
+            UpdateChatButton();
             UpdateZoomBadge();
             if (IsDisposed) return;
             var t = Current;
@@ -2193,6 +2499,41 @@ namespace Swiftlet
                     AdBlock.AddHideRule(site, Str(m, "selector"));
                     return;
                 }
+                case "tr.lang":
+                    tab.PageLang = Str(m, "lang") ?? "";
+                    if (tab == Current) UpdateTranslateButton();
+                    return;
+                case "tr.state":
+                {
+                    bool on = m.TryGetValue("on", out var ov) && ov is bool ob && ob;
+                    tab.TrOn = on;
+                    tab.TrStickySite = on ? AdBlock.SiteOf(tab.Url) : null; // keep translating this site in this tab, like Chrome
+                    if (tab == Current) UpdateTranslateButton();
+                    return;
+                }
+                case "tr.req":
+                    if (!isTor && tab.TrAllowed) OnTranslateRequest(tab, m);
+                    return;
+                case "tr.area":
+                    if (!isTor && (DateTime.Now - tab.TrPickAt).TotalMinutes < 5 && m.TryGetValue("rect", out var ro) && ro is Dictionary<string, object> rect)
+                    {
+                        tab.TrPickAt = DateTime.MinValue;
+                        TranslateRegion(tab, rect);
+                    }
+                    return;
+                case "tr.copy":
+                {
+                    string text = Str(m, "text");
+                    if ((tab.TrUi || tab.TrOn) && !string.IsNullOrEmpty(text) && text.Length < 2000000)
+                        try { Clipboard.SetText(text); } catch { }
+                    return;
+                }
+                case "tr.ocrlangs":
+                    if (tab.TrUi) try { System.Diagnostics.Process.Start("ms-settings:regionlanguage"); } catch { }
+                    return;
+                case "chat.export":
+                    OnChatExported(tab, source, m);
+                    return;
                 case "media.play":
                     // a tab started playing sound: pause everything playing in the other tabs
                     if (!AppSettings.Current.PauseOtherTabs) return;
@@ -2558,7 +2899,7 @@ namespace Swiftlet
         async void OnPageMessage(BrowserTab tab, CoreWebView2WebMessageReceivedEventArgs e)
         {
             Dictionary<string, object> m;
-            try { m = new JavaScriptSerializer().DeserializeObject(e.WebMessageAsJson) as Dictionary<string, object>; }
+            try { m = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(e.WebMessageAsJson) as Dictionary<string, object>; } // a saved chat can be several MB
             catch { return; }
             var core = tab.Core;
             if (m == null || core == null || !m.ContainsKey("cmd")) return;
@@ -2869,6 +3210,8 @@ namespace Swiftlet
             Theme.Apply(AppSettings.Current.Theme);
             ApplyTheme();
             ApplySettingsToUi();
+            UpdateTranslateButton();
+            UpdateChatButton();
             foreach (var t in tabStrip.Tabs.Where(x => x.Core != null))
             {
                 ApplyCoreSettings(t.Core);
