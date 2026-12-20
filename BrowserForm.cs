@@ -362,6 +362,8 @@ namespace Swiftlet
                                 : "Don't enter passwords or card details on this site: they could be read on the way.", muted: true);
                 if (AppSettings.Current.AdBlockEnabled && tab?.AdsBlocked > 0)
                     p.AddText(tab.AdsBlocked + " ads and trackers blocked on this page", muted: true, top: 6);
+                if (!isTor && tab?.Core != null) await AddPermissionSection(p, tab, u);
+                if (p.IsDisposed) return;
                 if (isTor)
                 {
                     p.AddText("Tor circuit for this site", bold: true, top: 14);
@@ -403,6 +405,172 @@ namespace Swiftlet
                 if (!IsDisposed) Current?.Core?.Reload();
             });
             p.AddText("Gives all Tor tabs new circuits and a new address.", muted: true, top: 4);
+        }
+
+        // ================================================================== site permissions (padlock panel)
+
+        /// <summary>Location, camera, microphone, notifications… with switches, then cookies and Site settings, like Chrome.</summary>
+        async Task AddPermissionSection(SiteInfoPanel p, BrowserTab tab, Uri u)
+        {
+            var core = tab.Core;
+            string origin = SitePermissions.OriginOf(u?.AbsoluteUri);
+            if (core == null || origin == null) return;
+            CoreWebView2Profile profile;
+            Dictionary<string, CoreWebView2PermissionState> saved;
+            try
+            {
+                profile = core.Profile;
+                saved = await SitePermissions.ForAsync(profile, origin);
+            }
+            catch
+            {
+                if (p.IsDisposed) return;
+                p.AddSeparator();
+                p.AddText("Site permissions need a newer Microsoft Edge WebView2 Runtime. Windows Update installs it.", muted: true);
+                return;
+            }
+            if (p.IsDisposed) return;
+            p.AddSeparator();
+            int w = p.RowWidth;
+            var permBox = p.AddBox();
+            var afterBox = p.AddBox();
+            var rows = new List<PermissionRow>();
+            Label reloadNote = null;
+            PanelLink resetLink = null;
+
+            void Changed()
+            {
+                if (p.IsDisposed) return;
+                if (reloadNote == null)
+                {
+                    reloadNote = new Label
+                    {
+                        Text = "Reload the page to use the new settings.", AutoSize = true, ForeColor = Theme.TextMuted,
+                        Margin = new Padding(0, S(6), 0, 0)
+                    };
+                    afterBox.Controls.Add(reloadNote);
+                    var rb = new PillButton { Text = "Reload", Primary = true, AutoSize = false, Size = new Size(S(120), S(30)), Margin = new Padding(0, S(6), 0, S(2)) };
+                    rb.Click += (s, e) => { p.Close(); try { tab.Core?.Reload(); } catch { } };
+                    afterBox.Controls.Add(rb);
+                }
+                if (resetLink != null) resetLink.Visible = saved.Count > 0;
+            }
+
+            void AddRow(SitePermissions.Kind k)
+            {
+                var st = saved.TryGetValue(k.Name, out var s0) ? s0 : CoreWebView2PermissionState.Default;
+                var row = new PermissionRow(k, st, w);
+                row.StateChosen += async (r, ns) =>
+                {
+                    try
+                    {
+                        await SitePermissions.SetAsync(profile, origin, k.Name, ns);
+                        if (ns == CoreWebView2PermissionState.Default) saved.Remove(k.Name); else saved[k.Name] = ns;
+                        Changed();
+                    }
+                    catch (Exception ex)
+                    {
+                        r.State = saved.TryGetValue(k.Name, out var back) ? back : CoreWebView2PermissionState.Default;
+                        p.AddText("Couldn't change that: " + ex.Message, muted: true);
+                    }
+                };
+                permBox.Controls.Add(row);
+                rows.Add(row);
+            }
+
+            var known = SitePermissions.Kinds.Where(k => SitePermissions.TryKind(k.Name, out _)).ToList();
+            foreach (var k in known.Where(k => k.Always || saved.ContainsKey(k.Name))) AddRow(k);
+            var rest = known.Where(k => !rows.Any(r => r.Kind == k)).ToList();
+            if (rest.Count > 0)
+            {
+                var more = new PanelLink("\uE712", "More permissions", null, "\uE70D", w);
+                more.Click += (s, e) =>
+                {
+                    permBox.Controls.Remove(more);
+                    BeginInvoke((Action)more.Dispose);
+                    foreach (var k in rest) AddRow(k);
+                };
+                permBox.Controls.Add(more);
+            }
+            resetLink = new PanelLink("\uE72C", "Reset permissions for this site", null, null, w) { Visible = saved.Count > 0 };
+            resetLink.Click += async (s, e) =>
+            {
+                try
+                {
+                    foreach (var name in saved.Keys.ToList())
+                        await SitePermissions.SetAsync(profile, origin, name, CoreWebView2PermissionState.Default);
+                    saved.Clear();
+                    foreach (var r in rows) r.State = CoreWebView2PermissionState.Default;
+                    Changed();
+                }
+                catch { }
+            };
+            afterBox.Controls.Add(resetLink);
+
+            // cookies and site data
+            p.AddSeparator();
+            string host = u.Host;
+            var cookiesLink = new PanelLink("\uE8B7", "Cookies and site data", "Counting cookies…", "\uE74D", w);
+            cookiesLink.Click += async (s, e) =>
+            {
+                p.Close();
+                if (Msg.Choose(this, "Delete the cookies and saved data of " + host + "?\n\nYou'll probably be signed out of this site.",
+                        "Cookies and site data", MessageBoxIcon.Question, "Delete", "Cancel") != 0) return;
+                await ClearSiteDataAsync(core, origin);
+                try { if (tab.Core == core) core.Reload(); } catch { }
+            };
+            p.Add(cookiesLink);
+            var settingsLink = new PanelLink("\uE713", "Site settings", null, "\uE8A7", w);
+            settingsLink.Click += (s, e) => { p.Close(); OpenSingleton(AppEnv.SettingsUrl + "#sites"); };
+            p.Add(settingsLink);
+            try
+            {
+                var cookies = await core.CookieManager.GetCookiesAsync(origin);
+                if (!cookiesLink.IsDisposed)
+                    cookiesLink.Sub = cookies.Count == 0 ? "No cookies" : cookies.Count + (cookies.Count == 1 ? " cookie" : " cookies") + " · click to delete";
+            }
+            catch { if (!cookiesLink.IsDisposed) cookiesLink.Sub = "Click to delete this site's data"; }
+        }
+
+        /// <summary>Deletes a site's cookies and stored data (local storage, caches, databases…).</summary>
+        static async Task ClearSiteDataAsync(CoreWebView2 core, string origin)
+        {
+            try
+            {
+                var cm = core.CookieManager;
+                foreach (var c in await cm.GetCookiesAsync(origin)) cm.DeleteCookie(c);
+            }
+            catch { }
+            try
+            {
+                await core.CallDevToolsProtocolMethodAsync("Storage.clearDataForOrigin",
+                    Json(new Dictionary<string, object> { { "origin", origin }, { "storageTypes", "all" } }));
+            }
+            catch { }
+        }
+
+        /// <summary>Settings › Site permissions: every site with a saved answer.</summary>
+        static async Task PostSites(CoreWebView2 core)
+        {
+            try
+            {
+                var all = await SitePermissions.AllAsync(core.Profile);
+                var items = all.GroupBy(x => x.Origin, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key).Select(g =>
+                {
+                    Uri.TryCreate(g.Key, UriKind.Absolute, out var gu);
+                    return new
+                    {
+                        origin = g.Key,
+                        host = gu?.Host ?? g.Key,
+                        perms = g.Select(x => new { kind = x.Kind, label = SitePermissions.Find(x.Kind)?.Label ?? x.Kind, state = SitePermissions.StateName(x.State) }).ToList()
+                    };
+                }).ToList();
+                Post(core, new { type = "sites", items });
+            }
+            catch
+            {
+                Post(core, new { type = "sites", error = "Site permissions need a newer Microsoft Edge WebView2 Runtime. Windows Update installs it." });
+            }
         }
 
         // ================================================================== zoom
@@ -2912,6 +3080,23 @@ namespace Swiftlet
             {
                 case "init":
                     PostInit(core);
+                    break;
+                case "sites.get":
+                    await PostSites(core);
+                    break;
+                case "sites.set":
+                    try { await SitePermissions.SetAsync(core.Profile, Str(m, "origin"), Str(m, "kind"), SitePermissions.Parse(Str(m, "state"))); } catch { }
+                    await PostSites(core);
+                    break;
+                case "sites.reset":
+                    try
+                    {
+                        string origin = Str(m, "origin");
+                        foreach (var kv in await SitePermissions.ForAsync(core.Profile, origin))
+                            await SitePermissions.SetAsync(core.Profile, origin, kv.Key, CoreWebView2PermissionState.Default);
+                    }
+                    catch { }
+                    await PostSites(core);
                     break;
                 case "history.get":
                     PostHistory(core);

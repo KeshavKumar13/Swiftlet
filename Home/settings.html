@@ -86,6 +86,7 @@
     <a href="#youtube">YouTube</a>
     <a href="#backup">Backup &amp; restore</a>
     <a href="#privacy">Privacy</a>
+    <a href="#sites">Site permissions</a>
     <a href="#updates">Updates</a>
     <a href="#about">About Swiftlet</a>
   </nav>
@@ -546,6 +547,16 @@
       </div>
     </section>
 
+    <section id="sites">
+      <h2>Site permissions</h2>
+      <div class="card" id="sitesList">
+        <div class="item"><div class="text"><div class="sub">Loading…</div></div></div>
+      </div>
+      <div class="item" style="border:0;padding:10px 4px;min-height:0">
+        <div class="text"><div class="sub">Sites you've answered Allow or Block for (location, camera, microphone, notifications and more). Change one here, or click the padlock in the address bar while you're on the site. Sites not listed ask first.</div></div>
+      </div>
+    </section>
+
     <section id="updates">
       <h2>Updates</h2>
       <div class="card">
@@ -792,6 +803,47 @@
   $("bkNow").onclick = function () { send({ cmd: "backup.now" }); };
   $("bkRestore").onclick = function () { send({ cmd: "backup.restore" }); };
 
+  // ---- Site permissions
+  function renderSites(m) {
+    var box = $("sitesList");
+    while (box.firstChild) box.removeChild(box.firstChild);
+    function row(text) {
+      var it = document.createElement("div"); it.className = "item";
+      var t = document.createElement("div"); t.className = "text";
+      var sub = document.createElement("div"); sub.className = "sub"; sub.textContent = text;
+      t.appendChild(sub); it.appendChild(t); box.appendChild(it);
+    }
+    if (m.error) { row(m.error); return; }
+    var items = m.items || [];
+    if (!items.length) { row("No sites have saved permissions yet."); return; }
+    items.forEach(function (site) {
+      var it = document.createElement("div"); it.className = "item"; it.style.alignItems = "flex-start";
+      var t = document.createElement("div"); t.className = "text";
+      var name = document.createElement("div"); name.className = "label"; name.textContent = site.host;
+      var origin = document.createElement("div"); origin.className = "sub"; origin.textContent = site.origin;
+      t.appendChild(name); t.appendChild(origin);
+      var grid = document.createElement("div");
+      grid.style.cssText = "display:grid;grid-template-columns:150px 170px;gap:6px 12px;align-items:center;margin-top:10px";
+      site.perms.forEach(function (p) {
+        var l = document.createElement("div"); l.style.fontSize = "13px"; l.textContent = p.label;
+        var sel = document.createElement("select"); sel.style.cssText = "padding:4px 8px;font-size:13px;width:170px";
+        [["ask", "Ask (default)"], ["allow", "Allow"], ["block", "Block"]].forEach(function (o) {
+          var op = document.createElement("option"); op.value = o[0]; op.textContent = o[1];
+          if (p.state === o[0]) op.selected = true;
+          sel.appendChild(op);
+        });
+        sel.onchange = function () { send({ cmd: "sites.set", origin: site.origin, kind: p.kind, state: this.value }); };
+        grid.appendChild(l); grid.appendChild(sel);
+      });
+      t.appendChild(grid);
+      var reset = document.createElement("button"); reset.className = "btn"; reset.textContent = "Reset";
+      reset.title = "Forget all answers for this site";
+      reset.onclick = function () { send({ cmd: "sites.reset", origin: site.origin }); };
+      it.appendChild(t); it.appendChild(reset);
+      box.appendChild(it);
+    });
+  }
+
   var mq = window.matchMedia("(prefers-color-scheme: dark)");
   document.documentElement.classList.toggle("dark", mq.matches);
   if (window.chrome && chrome.webview) {
@@ -806,9 +858,11 @@
         if (m.last) setTimeout(function () { showBackup(s.LastBackup, ""); }, 4000);
       }
       if (m.type === "import.sources") renderSources(m.items || []);
+      if (m.type === "sites") renderSites(m);
       if (m.type === "import.done") { var n = $("importStatus"); n.textContent = m.status || ""; n.classList.add("show"); }
     });
     send({ cmd: "init" });
+    send({ cmd: "sites.get" });
     send({ cmd: "import.list" });
   } else {
     document.querySelector("main").innerHTML = "<p>Open this page inside Swiftlet.</p>";

@@ -71,6 +71,29 @@ namespace Swiftlet
             body.Controls.Add(row);
         }
 
+        /// <summary>Width of a full line in the panel.</summary>
+        public int RowWidth => S(330);
+
+        public void Add(Control c) => body.Controls.Add(c);
+
+        /// <summary>A group of lines that can grow later (keeps its place in the panel).</summary>
+        public FlowLayoutPanel AddBox()
+        {
+            var box = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0), Padding = new Padding(0)
+            };
+            body.Controls.Add(box);
+            return box;
+        }
+
+        public void AddSeparator(Control into = null)
+        {
+            var line = new Panel { Size = new Size(RowWidth, 1), Margin = new Padding(0, S(8), 0, S(8)), BackColor = Theme.Separator };
+            (into ?? body).Controls.Add(line);
+        }
+
         public PillButton AddButton(string text, bool primary, Action onClick)
         {
             var b = new PillButton { Text = text, Primary = primary, AutoSize = false, Size = new Size(S(170), S(32)), Margin = new Padding(0, S(10), 0, 0) };
