@@ -95,7 +95,10 @@ class ListActivity : AppCompatActivity() {
                 menu.add(0, 1, 0, "Import bookmarks (HTML file)")
                 menu.add(0, 2, 1, "Export bookmarks")
             }
-            "history" -> menu.add(0, 3, 0, "Clear history")
+            "history" -> {
+                menu.add(0, 6, 0, "Clear browsing data…")
+                menu.add(0, 3, 1, "Clear all history")
+            }
             "downloads" -> {
                 menu.add(0, 4, 0, "All downloads (Files)")
                 menu.add(0, 5, 1, "Clear the list")
@@ -108,6 +111,7 @@ class ListActivity : AppCompatActivity() {
                 3 -> confirm("Clear all history?") { Store.clearHistory(); reload() }
                 4 -> Downloads.showAll(this)
                 5 -> { Store.clearDownloads(); reload() }
+                6 -> ClearData.show(this) { reload() }
             }
             true
         }
@@ -221,6 +225,10 @@ class ListActivity : AppCompatActivity() {
             pm.menu.add(0, 2, 1, "Copy link")
         }
         if (mode == "bookmarks") pm.menu.add(0, 3, 2, "Edit")
+        if (url != null && url.startsWith("http")) {
+            pm.menu.add(0, 6, 3, if (Shortcuts.isPinned(url)) "Unpin from New tab" else "Pin to New tab")
+            pm.menu.add(0, 7, 4, "Add to Home screen")
+        }
         if (mode == "downloads") {
             pm.menu.add(0, 4, 0, "Open")
             pm.menu.add(0, 5, 1, "Copy download link")
@@ -231,6 +239,14 @@ class ListActivity : AppCompatActivity() {
                 1 -> url?.let { u -> openUrl(u, true) }
                 2 -> url?.let { u -> copy(u) }
                 3 -> editBookmark(r.item as Bookmark)
+                6 -> url?.let { u ->
+                    if (Shortcuts.isPinned(u)) { Shortcuts.unpin(u); Toast.makeText(this, "Unpinned", Toast.LENGTH_SHORT).show() }
+                    else { Shortcuts.pin(u, r.title); Toast.makeText(this, "Pinned to the New tab page", Toast.LENGTH_SHORT).show() }
+                }
+                7 -> url?.let { u ->
+                    if (!Shortcuts.addToHomeScreen(this, r.title, u, r.icon))
+                        Toast.makeText(this, "Your home screen doesn't support this", Toast.LENGTH_SHORT).show()
+                }
                 4 -> (r.item as? DownloadRec)?.let { d -> Downloads.open(this, d) }
                 5 -> (r.item as? DownloadRec)?.let { d -> copy(d.url) }
                 9 -> {
@@ -302,6 +318,7 @@ class ListActivity : AppCompatActivity() {
             h.title.text = r.title
             h.sub.text = r.sub
             h.row.setOnClickListener { onClick(r) }
+            h.row.setOnLongClickListener { onMore(r, h.more); true }
             h.more.setOnClickListener { onMore(r, it) }
         }
     }

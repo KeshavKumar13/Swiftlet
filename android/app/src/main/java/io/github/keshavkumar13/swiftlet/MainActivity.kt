@@ -116,6 +116,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTabs: View
     private lateinit var tabCount: TextView
     private lateinit var btnMenu: ImageButton
+    private lateinit var btnBookmarks: ImageButton
+    private lateinit var btnDownloads: ImageButton
     private lateinit var addressBar: LinearLayout
     private lateinit var addressPill: LinearLayout
     private lateinit var btnSite: ImageButton
@@ -207,6 +209,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        Updater.resumePending(this)
+        current?.let { if (it.isNewTab) fillNewTab(it) } // pins / bookmarks may have changed
         applyBarPosition()
         for (t in tabs) t.webView?.let { applySettings(it, t) }
         refresh.isEnabled = Prefs.pullRefresh
@@ -248,9 +252,8 @@ class MainActivity : AppCompatActivity() {
         btnBack = findViewById(R.id.btnBack)
         btnForward = findViewById(R.id.btnForward)
         btnHome = findViewById(R.id.btnHome)
-        btnTabs = findViewById(R.id.btnTabs)
-        tabCount = findViewById(R.id.tabCount)
-        btnMenu = findViewById(R.id.btnMenu)
+        btnBookmarks = findViewById(R.id.btnBookmarks)
+        btnDownloads = findViewById(R.id.btnDownloads)
         findBar = findViewById(R.id.findBar)
         findInput = findViewById(R.id.findInput)
         findCount = findViewById(R.id.findCount)
@@ -267,6 +270,10 @@ class MainActivity : AppCompatActivity() {
         btnTranslate = addressBar.findViewById(R.id.btnTranslate)
         btnChat = addressBar.findViewById(R.id.btnChat)
         btnReload = addressBar.findViewById(R.id.btnReload)
+        // tab count and menu sit next to the address, like Chrome, and move with it (top or bottom)
+        btnTabs = addressBar.findViewById(R.id.btnTabs)
+        tabCount = addressBar.findViewById(R.id.tabCount)
+        btnMenu = addressBar.findViewById(R.id.btnMenu)
 
         refresh.setColorSchemeColors(MaterialColors.getColor(refresh, com.google.android.material.R.attr.colorPrimary))
         refresh.setOnChildScrollUpCallback { _, _ -> (current?.webView?.scrollY ?: 0) > 0 || current?.isNewTab == true }
@@ -963,6 +970,8 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
         btnTranslate.visibility = if (!editing && web && Prefs.translateButton && (foreign || t.trOn)) View.VISIBLE else View.GONE
         btnTranslate.imageTintList = ColorStateList.valueOf(color(if (t.trOn) com.google.android.material.R.attr.colorPrimary else com.google.android.material.R.attr.colorOnSurface))
         btnChat.visibility = if (!editing && Prefs.chatButton && ChatExport.siteOf(t.url) != null) View.VISIBLE else View.GONE
+        btnTabs.visibility = if (editing) View.GONE else View.VISIBLE
+        btnMenu.visibility = if (editing) View.GONE else View.VISIBLE
         updateSiteIcon()
         btnBack.isEnabled = (t.webView?.canGoBack() == true) || tabs.any { it.id == t.parentId }
         btnForward.isEnabled = t.webView?.canGoForward() == true
@@ -1008,7 +1017,7 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
         urlInput.setTextColor(fg)
         urlInput.setHintTextColor(if (private) Color.argb(170, 232, 234, 237) else color(com.google.android.material.R.attr.colorOnSurfaceVariant))
         val tint = ColorStateList.valueOf(fg)
-        for (b in listOf(btnBack, btnForward, btnHome, btnMenu, btnReload, btnChat)) b.imageTintList = tint
+        for (b in listOf(btnBack, btnForward, btnHome, btnBookmarks, btnDownloads, btnMenu, btnReload, btnChat)) b.imageTintList = tint
         tabCount.setTextColor(fg)
         tabCount.background = android.graphics.drawable.GradientDrawable().apply {
             setStroke(dp(2), fg)
@@ -1048,6 +1057,16 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             true
         }
         btnMenu.setOnClickListener { showMenu() }
+        btnBookmarks.setOnClickListener { openList("bookmarks") }
+        btnBookmarks.setOnLongClickListener {
+            val t = current
+            if (t != null && !t.isNewTab && t.url.startsWith("http")) {
+                val added = Store.toggleBookmark(t.displayTitle, t.url)
+                snack(if (added) "Bookmarked" else "Bookmark removed")
+            }
+            true
+        }
+        btnDownloads.setOnClickListener { openList("downloads") }
     }
 
     private fun goBack(): Boolean {
@@ -1252,14 +1271,7 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
     }
 
     private fun addToHome(t: Tab) {
-        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(this)) { snack("Your home screen doesn't support this"); return }
-        val icon = t.favicon?.let { IconCompat.createWithBitmap(it) } ?: IconCompat.createWithResource(this, R.mipmap.ic_launcher)
-        val info = ShortcutInfoCompat.Builder(this, "site-" + t.url.hashCode())
-            .setShortLabel(t.displayTitle.take(24))
-            .setIcon(icon)
-            .setIntent(Intent(Intent.ACTION_VIEW, Uri.parse(t.url)).setClass(this, MainActivity::class.java))
-            .build()
-        ShortcutManagerCompat.requestPinShortcut(this, info, null)
+        if (!Shortcuts.addToHomeScreen(this, t.displayTitle, t.url, t.favicon)) snack("Your home screen doesn't support this")
     }
 
     private fun printPage(t: Tab) {
@@ -1342,7 +1354,21 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             add("Download image") { startDownload(t, image, userAgent(false), null, null) }
             if (image.startsWith("http")) add("Copy image address") { copyText(image) }
         }
-        if (t.isNewTab && !link.isNullOrEmpty() && link.startsWith("http")) add("Remove from shortcuts") { removeShortcut(t, link) }
+        if (t.isNewTab && !link.isNullOrEmpty() && link.startsWith("http")) {
+            labels.clear(); acts.clear() // a New tab shortcut: its own short menu
+            add("Open in new tab") { openTab(link, t.private, true, t) }
+            if (!t.private) add("Open in private tab") { openTab(link, true, true, null) }
+            if (Shortcuts.isPinned(link)) add("Unpin") { Shortcuts.unpin(link); fillNewTab(t) }
+            else add("Pin to the top") {
+                val title = Store.history.firstOrNull { it.url == link }?.title ?: Store.hostOf(link) ?: link
+                Shortcuts.pin(link, title); fillNewTab(t)
+            }
+            add("Add to Home screen") {
+                val title = Store.history.firstOrNull { it.url == link }?.title?.ifBlank { null } ?: Store.hostOf(link) ?: link
+                if (!Shortcuts.addToHomeScreen(this, title, link, Store.icon(Store.hostOf(link)))) snack("Your home screen doesn't support this")
+            }
+            add("Remove from shortcuts") { removeShortcut(t, link) }
+        }
         if (labels.isEmpty()) return
         MaterialAlertDialogBuilder(this)
             .setTitle((link ?: image ?: "").let { if (it.length > 80) it.take(80) + "…" else it })
@@ -1692,9 +1718,17 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
 
     // ================================================================== New tab page
 
+    private fun iconData(host: String): String? {
+        val bmp = Store.icon(host) ?: return null
+        val out = java.io.ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        return "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
     /** Hides a site from the New tab shortcuts (its history stays). */
     private fun removeShortcut(t: Tab, url: String) {
         val host = Store.hostOf(url) ?: return
+        Shortcuts.unpin(url)
         val hidden = Prefs.ntHidden.toMutableSet()
         hidden.add(host)
         Prefs.ntHidden = hidden
@@ -1720,22 +1754,27 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
         val wv = t.webView ?: return
         val tiles = JSONArray()
         val hidden = Prefs.ntHidden
-        val sites = Store.topSites(16).filter { Store.hostOf(it.url) !in hidden }.take(8).toMutableList()
+        val pinned = Shortcuts.pinned()
+        val pinnedHosts = pinned.mapNotNull { Store.hostOf(it.first) }.toSet()
+        for ((u, title) in pinned) {
+            val host = Store.hostOf(u) ?: continue
+            val o = JSONObject().put("url", u).put("title", title).put("host", host).put("pinned", true)
+            iconData(host)?.let { o.put("icon", it) }
+            tiles.put(o)
+        }
+        val sites = Store.topSites(24).filter { val h = Store.hostOf(it.url); h !in hidden && h !in pinnedHosts }
+            .take((8 - pinned.size).coerceAtLeast(0)).toMutableList()
         // a new install has no history yet: start with well-known sites, like Firefox and Chrome
         for ((u, name) in starterSites) {
-            if (sites.size >= 8) break
+            if (sites.size + pinned.size >= 8) break
             val host = Store.hostOf(u)
-            if (host in hidden || sites.any { Store.hostOf(it.url) == host }) continue
+            if (host in hidden || host in pinnedHosts || sites.any { Store.hostOf(it.url) == host }) continue
             sites.add(Visit(u, name, 0, 0))
         }
         for (v in sites) {
             val host = Store.hostOf(v.url) ?: continue
             val o = JSONObject().put("url", v.url).put("title", v.title.ifBlank { host }).put("host", host)
-            Store.icon(host)?.let { bmp ->
-                val out = java.io.ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
-                o.put("icon", "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
-            }
+            iconData(host)?.let { o.put("icon", it) }
             tiles.put(o)
         }
         val data = JSONObject().put("tiles", tiles).put("private", t.private).put("engine", Prefs.engineName).put("webIcons", !t.private)

@@ -67,7 +67,7 @@
 
   <div class="card">
     <div class="tiles" id="tiles"></div>
-    <div class="hint">Your most-visited sites appear here. Touch and hold one to remove it.</div>
+    <div class="hint">Touch and hold a shortcut to pin it to the top, add it to your Home screen or remove it.</div>
   </div>
 
   <div class="private-note"><b>You're in a private tab</b>
@@ -115,7 +115,7 @@
         img.onerror = function () { ic.removeChild(img); letter(ic, t); };
         ic.appendChild(img);
       } else letter(ic, t);
-      var n = document.createElement('div'); n.className = 'name'; n.textContent = label(t);
+      var n = document.createElement('div'); n.className = 'name'; n.textContent = (t.pinned ? '\ud83d\udccc ' : '') + label(t);
       a.appendChild(ic); a.appendChild(n); box.appendChild(a);
     });
   }

@@ -6,7 +6,7 @@
     android:gravity="center_vertical"
     android:orientation="horizontal"
     android:paddingStart="10dp"
-    android:paddingEnd="10dp">
+    android:paddingEnd="2dp">
 
     <LinearLayout
         android:id="@+id/addressPill"
@@ -77,4 +77,35 @@
             android:scaleType="fitCenter"
             android:src="@drawable/ic_refresh" />
     </LinearLayout>
+
+    <!-- open tabs, like Chrome: the number of tabs; tap for the tab cards -->
+    <FrameLayout
+        android:id="@+id/btnTabs"
+        android:layout_width="44dp"
+        android:layout_height="48dp"
+        android:layout_marginStart="4dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:clickable="true"
+        android:contentDescription="@string/tabs"
+        android:focusable="true">
+
+        <TextView
+            android:id="@+id/tabCount"
+            android:layout_width="23dp"
+            android:layout_height="23dp"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:text="1"
+            android:textColor="?attr/colorOnSurface"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </FrameLayout>
+
+    <ImageButton
+        android:id="@+id/btnMenu"
+        style="@style/Widget.AppCompat.ActionButton"
+        android:layout_width="40dp"
+        android:layout_height="48dp"
+        android:contentDescription="@string/menu"
+        android:src="@drawable/ic_more" />
 </LinearLayout>

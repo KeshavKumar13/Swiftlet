@@ -158,37 +158,23 @@
                 android:contentDescription="@string/home"
                 android:src="@drawable/ic_home" />
 
-            <FrameLayout
-                android:id="@+id/btnTabs"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:clickable="true"
-                android:contentDescription="@string/tabs"
-                android:focusable="true">
-
-                <TextView
-                    android:id="@+id/tabCount"
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:layout_gravity="center"
-                    android:background="@drawable/bg_tab_count"
-                    android:gravity="center"
-                    android:text="1"
-                    android:textColor="?attr/colorOnSurface"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-            </FrameLayout>
-
             <ImageButton
-                android:id="@+id/btnMenu"
+                android:id="@+id/btnBookmarks"
                 style="@style/Widget.AppCompat.ActionButton"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
-                android:contentDescription="@string/menu"
-                android:src="@drawable/ic_more" />
+                android:contentDescription="Bookmarks"
+                android:src="@drawable/ic_bookmarks" />
+
+            <ImageButton
+                android:id="@+id/btnDownloads"
+                style="@style/Widget.AppCompat.ActionButton"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:contentDescription="Downloads"
+                android:src="@drawable/ic_download" />
         </LinearLayout>
     </LinearLayout>
 

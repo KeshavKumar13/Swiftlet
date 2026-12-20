@@ -19,6 +19,11 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 class SettingsActivity : AppCompatActivity() {
+    override fun onResume() {
+        super.onResume()
+        Updater.resumePending(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
@@ -54,7 +59,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
             true
         }
         findPreference<Preference>("clear_data")?.setOnPreferenceClickListener {
-            clearData()
+            ClearData.show(requireActivity())
             true
         }
         val engine = try { WebViewCompat.getCurrentWebViewPackage(ctx)?.versionName } catch (_: Exception) { null }
