@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Swiftlet</string>
+    <string name="settings">Settings</string>
+    <string name="address_hint">Search or type web address</string>
+    <string name="private_hint">Search privately</string>
+    <string name="back">Back</string>
+    <string name="forward">Forward</string>
+    <string name="home">Home</string>
+    <string name="tabs">Tabs</string>
+    <string name="menu">Menu</string>
+    <string name="reload">Reload</string>
+    <string name="site_info">Site information</string>
+    <string name="translate">Translate to English</string>
+    <string name="save_chat">Save this chat</string>
+    <string name="new_tab">New tab</string>
+    <string name="close">Close</string>
+    <string name="find_hint">Find in page</string>
+    <string name="credit">Crafted with ♥ by Keshav Kumar</string>
+</resources>

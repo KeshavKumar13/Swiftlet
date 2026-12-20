@@ -4,7 +4,13 @@
 // buttons and bubbles live in a closed shadow root, so the page's styles can't change them.
 (function () {
   if (window.top !== window || window.__swTr) return;
-  function post(o) { try { window.chrome.webview.postMessage(o); } catch (e) { } }
+  // Windows Swiftlet listens on chrome.webview; Android Swiftlet adds a SwiftletAndroid bridge
+  function post(o) {
+    try {
+      if (window.SwiftletAndroid && window.SwiftletAndroid.post) window.SwiftletAndroid.post(JSON.stringify(o));
+      else window.chrome.webview.postMessage(o);
+    } catch (e) { }
+  }
   var T = window.__swTr = {};
 
   // ------------------------------------------------------------------ remember what was right-clicked

@@ -5,7 +5,7 @@
 <h1 align="center">Swiftlet</h1>
 
 <p align="center">
-  A fast, lightweight web browser for Windows with Chrome and Firefox extensions, a built-in ad blocker and Tor windows.<br>
+  A fast, lightweight web browser for Windows and Android, with Chrome and Firefox extensions (Windows), a built-in ad blocker and Tor windows.<br>
   <b><a href="https://github.com/KeshavKumar13/Swiftlet/releases/latest">⬇ Download the latest version</a></b>
 </p>
 
@@ -32,6 +32,20 @@
 > **Windows may warn you when you run the installer** ("Windows protected your PC"). That's because Swiftlet is new and not yet code-signed. Click **More info → Run anyway**.
 
 **Portable version:** if you don't want to install anything, download **`Swiftlet-x.y.z-portable.zip`**, unzip it anywhere and run `Swiftlet.exe`.
+
+## Swiftlet for Android
+
+Works on phones and tablets with **Android 7.0 or newer**.
+
+1. On your phone, open the **[latest release](https://github.com/KeshavKumar13/Swiftlet/releases/latest)** and download **`Swiftlet-x.y.z-android.apk`**.
+2. Open the downloaded file. If Android asks, allow your browser to **install unknown apps**, then tap **Install**.
+3. Optional: in Swiftlet, open **⋮ → Settings → Make Swiftlet your default browser**.
+
+Swiftlet for Android checks GitHub for updates once a day and offers to install them (or **Settings → Check for updates now**).
+
+**What it has:** tabs with a card view and private tabs (with their own cookies), a New tab page with your most-visited sites, address-bar suggestions, an address bar you can move to the bottom, bookmarks (import and export HTML files from Chrome, Firefox or Swiftlet for Windows), history, downloads, the ad and tracker blocker, **Translate to English** for whole pages and selected text, **Save chat** for ChatGPT, Claude and Grok (PDF, web page, Markdown, text), site permissions under the padlock (camera, microphone, location, cookies), find in page, desktop sites, dark mode for websites, pull to refresh, full-screen video, Add to Home screen, Print / save as PDF, and opening links shared from other apps.
+
+Android doesn't let browsers like Swiftlet run Chrome or Firefox extensions, and Tor windows aren't in the Android version.
 
 ## Updating
 

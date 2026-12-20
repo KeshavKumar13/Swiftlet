@@ -3,7 +3,13 @@
 // every message, even ones not drawn on screen yet, and the original Markdown); if that doesn't work it
 // reads the messages from the page instead. Sends { site, title, url, messages: [{ role, md, html }] }.
 (async function () {
-  function post(o) { try { window.chrome.webview.postMessage(o); } catch (e) { } }
+  // Windows Swiftlet listens on chrome.webview; Android Swiftlet adds a SwiftletAndroid bridge
+  function post(o) {
+    try {
+      if (window.SwiftletAndroid && window.SwiftletAndroid.post) window.SwiftletAndroid.post(JSON.stringify(o));
+      else window.chrome.webview.postMessage(o);
+    } catch (e) { }
+  }
 
   // ---------------------------------------------------------------- helpers
   function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }

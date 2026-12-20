@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory app:title="General" app:iconSpaceReserved="false">
+        <ListPreference
+            app:key="search_engine"
+            app:title="Search engine"
+            app:defaultValue="google"
+            app:entries="@array/engine_names"
+            app:entryValues="@array/engine_values"
+            app:useSimpleSummaryProvider="true"
+            app:iconSpaceReserved="false" />
+        <EditTextPreference
+            app:key="home_page"
+            app:title="Home page"
+            app:dialogMessage="Address to open with the Home button. Leave empty for the New tab page."
+            app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            app:key="bar_bottom"
+            app:title="Address bar at the bottom"
+            app:summary="Easier to reach with one hand"
+            app:defaultValue="false"
+            app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            app:key="restore_tabs"
+            app:title="Reopen your tabs"
+            app:summary="Your tabs come back when Swiftlet opens"
+            app:defaultValue="true"
+            app:iconSpaceReserved="false" />
+        <Preference
+            app:key="default_browser"
+            app:title="Make Swiftlet your default browser"
+            app:summary="Links from other apps open in Swiftlet"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Privacy and security" app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat
+            app:key="adblock"
+            app:title="Block ads and trackers"
+            app:summary="Uses AdGuard's and Peter Lowe's lists, updated every few days"
+            app:defaultValue="true"
+            app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            app:key="block_third_party"
+            app:title="Block third-party cookies"
+            app:summary="Stops other companies' cookies on the sites you visit. A few sign-ins may need it off."
+            app:defaultValue="false"
+            app:iconSpaceReserved="false" />
+        <Preference
+            app:key="site_permissions"
+            app:title="Site permissions"
+            app:summary="Camera, microphone and location for each site"
+            app:iconSpaceReserved="false" />
+        <Preference
+            app:key="clear_data"
+            app:title="Clear browsing data"
+            app:summary="History, cookies, cached files"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Appearance" app:iconSpaceReserved="false">
+        <ListPreference
+            app:key="theme"
+            app:title="Theme"
+            app:defaultValue="system"
+            app:entries="@array/theme_names"
+            app:entryValues="@array/theme_values"
+            app:useSimpleSummaryProvider="true"
+            app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            app:key="dark_pages"
+            app:title="Dark websites"
+            app:summary="In dark theme, websites without a dark look are darkened too"
+            app:defaultValue="true"
+            app:iconSpaceReserved="false" />
+        <SeekBarPreference
+            app:key="text_zoom"
+            app:title="Text size (%)"
+            app:defaultValue="100"
+            app:min="50"
+            android:max="200"
+            app:seekBarIncrement="10"
+            app:showSeekBarValue="true"
+            app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            app:key="desktop_default"
+            app:title="Desktop sites"
+            app:summary="Ask websites for their computer version"
+            app:defaultValue="false"
+            app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            app:key="pull_refresh"
+            app:title="Pull down to refresh"
+            app:defaultValue="true"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Translate and AI chats" app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat
+            app:key="translate_button"
+            app:title="Translate button"
+            app:summary="Shows in the address bar on pages that aren't in English"
+            app:defaultValue="true"
+            app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            app:key="translate_always"
+            app:title="Always translate pages that aren't in English"
+            app:summary="Page text is sent to Microsoft's translator (or Google's)"
+            app:defaultValue="false"
+            app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            app:key="chat_button"
+            app:title="Save chat button on ChatGPT, Claude and Grok"
+            app:summary="Saves the whole conversation as PDF, web page, Markdown or text"
+            app:defaultValue="true"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="About" app:iconSpaceReserved="false">
+        <Preference
+            app:key="version"
+            app:title="Swiftlet for Android"
+            app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            app:key="auto_update"
+            app:title="Check for updates automatically"
+            app:summary="Once a day, from GitHub"
+            app:defaultValue="true"
+            app:iconSpaceReserved="false" />
+        <Preference
+            app:key="check_update"
+            app:title="Check for updates now"
+            app:iconSpaceReserved="false" />
+        <Preference
+            app:key="github"
+            app:title="Swiftlet on GitHub"
+            app:iconSpaceReserved="false" />
+        <Preference
+            app:key="credit"
+            app:title="@string/credit"
+            app:selectable="false"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+</PreferenceScreen>

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_indigo">#4F46E5</color>
+    <color name="brand_sky">#0EA5E9</color>
+    <color name="icon_background">#3F51E6</color>
+
+    <color name="primary">#4F46E5</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="primary_container">#E0E7FF</color>
+    <color name="on_primary_container">#1E1B4B</color>
+    <color name="secondary_container">#E0F2FE</color>
+    <color name="on_secondary_container">#0C4A6E</color>
+
+    <color name="surface">#FFFFFF</color>
+    <color name="on_surface">#1F1F1F</color>
+    <color name="on_surface_variant">#5F6368</color>
+    <color name="surface_container_lowest">#FFFFFF</color>
+    <color name="surface_container_low">#F8F9FA</color>
+    <color name="surface_container">#F1F3F4</color>
+    <color name="surface_container_high">#E9EBEE</color>
+    <color name="surface_container_highest">#E2E4E8</color>
+    <color name="outline">#80868B</color>
+    <color name="outline_variant">#DADCE0</color>
+    <color name="error">#C5221F</color>
+    <color name="secure">#188038</color>
+
+    <color name="private_bar">#2B2C30</color>
+    <color name="private_pill">#3C3E44</color>
+    <color name="private_text">#E8EAED</color>
+</resources>

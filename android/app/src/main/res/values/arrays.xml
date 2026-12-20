@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="engine_names">
+        <item>Google</item>
+        <item>Bing</item>
+        <item>DuckDuckGo</item>
+        <item>Brave Search</item>
+        <item>Ecosia</item>
+        <item>Yahoo</item>
+    </string-array>
+    <string-array name="engine_values">
+        <item>google</item>
+        <item>bing</item>
+        <item>ddg</item>
+        <item>brave</item>
+        <item>ecosia</item>
+        <item>yahoo</item>
+    </string-array>
+    <string-array name="theme_names">
+        <item>Same as the system</item>
+        <item>Light</item>
+        <item>Dark</item>
+    </string-array>
+    <string-array name="theme_values">
+        <item>system</item>
+        <item>light</item>
+        <item>dark</item>
+    </string-array>
+</resources>

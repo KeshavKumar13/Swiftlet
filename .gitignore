@@ -4,3 +4,12 @@ publish/
 installer/Output/
 *.user
 .vs/
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/*.jks
+android/*.keystore
+*.jks
