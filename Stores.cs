@@ -44,6 +44,8 @@ namespace Swiftlet
         // ad blocker
         public bool AdBlockEnabled { get; set; } = true;
         public List<string> AdBlockAllowSites { get; set; } = new List<string>();
+        public List<string> PopupAllowSites { get; set; } = new List<string>();  // sites that may open new tabs by themselves
+        public List<string> PopupBlockSites { get; set; } = new List<string>();  // … and sites that may never
         public Dictionary<string, List<string>> AdBlockHidden { get; set; } = new Dictionary<string, List<string>>(); // "Block element…" rules per site
 
         // built-in YouTube tools

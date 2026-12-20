@@ -485,6 +485,25 @@ namespace Swiftlet
 
             var known = SitePermissions.Kinds.Where(k => SitePermissions.TryKind(k.Name, out _)).ToList();
             foreach (var k in known.Where(k => k.Always || saved.ContainsKey(k.Name))) AddRow(k);
+            // pop-ups and new tabs the site opens by itself (Swiftlet's own setting, not the engine's)
+            string popSite = AdBlock.SiteOf(u.AbsoluteUri) ?? "";
+            if (popSite.Length > 0)
+            {
+                var pst = AppSettings.Current;
+                var popKind = new SitePermissions.Kind { Name = "Popups", Label = "Pop-ups and new tabs", Glyph = "\uE8A7" };
+                var popState = pst.PopupAllowSites.Contains(popSite) ? CoreWebView2PermissionState.Allow
+                             : pst.PopupBlockSites.Contains(popSite) ? CoreWebView2PermissionState.Deny : CoreWebView2PermissionState.Default;
+                var popRow = new PermissionRow(popKind, popState, w);
+                popRow.StateChosen += (r, ns) =>
+                {
+                    pst.PopupAllowSites.Remove(popSite);
+                    pst.PopupBlockSites.Remove(popSite);
+                    if (ns == CoreWebView2PermissionState.Allow) pst.PopupAllowSites.Add(popSite);
+                    else if (ns == CoreWebView2PermissionState.Deny) pst.PopupBlockSites.Add(popSite);
+                    AppSettings.Save();
+                };
+                permBox.Controls.Add(popRow);
+            }
             var rest = known.Where(k => !rows.Any(r => r.Kind == k)).ToList();
             if (rest.Count > 0)
             {
@@ -1855,6 +1874,8 @@ namespace Swiftlet
                 });
             };
             core.NewWindowRequested += (s, e) => OnNewWindowRequested(tab, e);
+            // remembers the link you last clicked, so a link that opens a new tab isn't mistaken for a pop-up
+            _ = core.AddScriptToExecuteOnDocumentCreatedAsync(LastLinkScript);
             core.WindowCloseRequested += (s, e) => CloseTab(tab);
             core.ContainsFullScreenElementChanged += (s, e) =>
             {
@@ -1884,11 +1905,74 @@ namespace Swiftlet
             catch { }
         }
 
+        // a name pages can't guess, so an ad script can't pretend you clicked its link
+        static readonly string lastLinkKey = "__sw" + Guid.NewGuid().ToString("N").Substring(0, 12);
+        static string LastLinkScript =>
+            "(function(k){function rec(e){if(e.type==='auxclick'&&e.button!==1)return;var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;" +
+            "try{Object.defineProperty(window,k,{value:{href:a?a.href:'',t:Date.now()},configurable:true,enumerable:false,writable:false});}catch(x){}}" +
+            "document.addEventListener('click',rec,true);document.addEventListener('auxclick',rec,true);})('" + lastLinkKey + "');";
+
+        static string SiteOfUrl(string url) => AdBlock.SiteOf(url ?? "") ?? "";
+
+        static bool SameUrl(string a, string b) =>
+            !string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b) && string.Equals(a.TrimEnd('/'), b.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// A page wants a new tab. Links you clicked and the site's own pages open; ad servers and tabs opened without
+        /// a click are blocked; anything else (the pop-under ads of sites like torrent sites) asks you first.
+        /// </summary>
+        async Task<bool> AllowNewWindow(BrowserTab opener, CoreWebView2NewWindowRequestedEventArgs e)
+        {
+            string uri = e.Uri ?? "";
+            string from = opener?.Url ?? "";
+            if (AppEnv.IsHome(from) || AppEnv.IsHome(uri)) return true;
+            Uri.TryCreate(uri, UriKind.Absolute, out var target);
+            string host = target?.Host ?? "";
+            string site = SiteOfUrl(from), toSite = SiteOfUrl(uri);
+            var st = AppSettings.Current;
+            if (!e.IsUserInitiated) return false;                                        // no click: always a pop-up
+            if (host.Length > 0 && st.AdBlockEnabled && AdBlock.IsBlocked(host)) return false; // known ad server
+            if (site.Length > 0 && st.PopupBlockSites.Contains(site)) return false;
+            if (site.Length > 0 && st.PopupAllowSites.Contains(site)) return true;
+            if (site.Length > 0 && site == toSite) return true;                           // the site's own pages, sign-in windows
+            try
+            {
+                // the link you just clicked opens in a new tab (target=_blank, Ctrl+click, middle click)
+                string js = await opener.Core.ExecuteScriptAsync("JSON.stringify(window['" + lastLinkKey + "']||null)");
+                var raw = js == "null" ? null : new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<string>(js);
+                if (!string.IsNullOrEmpty(raw) && raw != "null")
+                {
+                    var o = new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(raw) as Dictionary<string, object>;
+                    string href = o != null && o.TryGetValue("href", out var h) ? h as string : null;
+                    double t = o != null && o.TryGetValue("t", out var tt) ? Convert.ToDouble(tt) : 0;
+                    double age = (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds - t;
+                    if (age < 3000 && SameUrl(href, uri)) return true;
+                }
+            }
+            catch { }
+            // ask
+            string fromHost = Uri.TryCreate(from, UriKind.Absolute, out var fu) ? fu.Host : "This site";
+            string shown = string.IsNullOrEmpty(uri) || uri == "about:blank" ? "a blank page" : (uri.Length > 90 ? uri.Substring(0, 90) + "…" : uri);
+            int pick = Msg.Choose(this, fromHost + " wants to open a new tab:\n\n" + shown + "\n\nSites like this often open ads this way.",
+                "Pop-up", MessageBoxIcon.Warning, "Allow once", "Always allow on " + (site.Length > 0 ? site : "this site"),
+                "Always block on " + (site.Length > 0 ? site : "this site"), "Block"); // Esc = the last one = Block
+            if (pick == 1 && site.Length > 0) { st.PopupAllowSites.Add(site); AppSettings.Save(); }
+            if (pick == 2 && site.Length > 0) { st.PopupBlockSites.Add(site); AppSettings.Save(); }
+            return pick == 0 || pick == 1;
+        }
+
         async void OnNewWindowRequested(BrowserTab opener, CoreWebView2NewWindowRequestedEventArgs e)
         {
             var deferral = e.GetDeferral();
             try
             {
+                bool allow = true;
+                try { allow = await AllowNewWindow(opener, e); } catch { }
+                if (!allow)
+                {
+                    e.Handled = true; // no window
+                    return;
+                }
                 int index = tabStrip.Tabs.IndexOf(opener) + 1;
                 var tab = AddTab(null, true, index);
                 await tab.InitTask;

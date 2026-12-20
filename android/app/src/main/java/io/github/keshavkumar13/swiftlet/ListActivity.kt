@@ -186,7 +186,7 @@ class ListActivity : AppCompatActivity() {
             q.isNotEmpty() -> "Nothing found"
             mode == "history" -> "Pages you visit appear here.\nPrivate tabs aren't saved."
             mode == "downloads" -> "Files you download appear here"
-            mode == "sites" -> "Sites you allow or block (camera, microphone, location) appear here"
+            mode == "sites" -> "Sites you allow or block (camera, microphone, location, pop-ups) appear here"
             else -> "No bookmarks yet.\nTap ☆ in the menu to bookmark a page,\nor import them from Chrome, Firefox or Swiftlet for Windows (⋮ above)."
         }
     }

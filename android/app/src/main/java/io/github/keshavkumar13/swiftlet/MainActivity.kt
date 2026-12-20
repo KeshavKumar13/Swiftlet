@@ -587,6 +587,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            if (t.popupOpener != null) {
+                if (url.startsWith("about:")) return
+                decidePopup(t, url)
+                if (t.webView == null) return // blocked
+            }
             errorShown = false
             t.url = url
             t.loading = true
@@ -683,15 +688,27 @@ class MainActivity : AppCompatActivity() {
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             if (!isUserGesture) { snack("Pop-up blocked"); return false }
-            val nt = openTab(null, t.private, true, t)
-            val wv = nt.webView ?: ensureView(nt)
             val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+            // The new tab stays hidden until it's known where it goes: a real link, the site's own page or
+            // a site you allowed opens; ad servers are blocked; anything else asks first (pop-under ads).
+            val tapped = try {
+                val h = view.hitTestResult
+                if (h.type == WebView.HitTestResult.SRC_ANCHOR_TYPE) h.extra else null
+            } catch (_: Exception) { null }
+            val p = Tab(nextId++, t.private)
+            p.parentId = t.id
+            p.popupOpener = t
+            p.popupTap = tapped
+            val wv = createWebView(p)
+            p.webView = wv
             transport.webView = wv
             resultMsg.sendToTarget()
+            Work.uiDelayed(4000) { if (p.popupOpener != null) decidePopup(p, "about:blank") } // it never went anywhere
             return true
         }
 
         override fun onCloseWindow(window: WebView) {
+            if (t.popupOpener != null && t.webView === window) { t.popupOpener = null; destroyView(t); return }
             tabs.firstOrNull { it.webView === window }?.let { closeTab(it, false) }
         }
 
@@ -770,6 +787,71 @@ class MainActivity : AppCompatActivity() {
             "nt.bookmarks" -> if (t.isNewTab) openList("bookmarks")
             "nt.history" -> if (t.isNewTab) openList("history")
             "nt.remove" -> if (t.isNewTab) removeShortcut(t, m.optString("url"))
+        }
+    }
+
+    private fun sameUrl(a: String?, b: String?) = a != null && b != null && a.trimEnd('/').equals(b.trimEnd('/'), true)
+
+    /** Where a hidden new tab is going is known: show it, block it, or ask. */
+    private fun decidePopup(p: Tab, url: String) {
+        val opener = p.popupOpener ?: return
+        p.popupOpener = null
+        val host = Uri.parse(url).host
+        val site = AdBlock.siteOf(host)
+        val origin = Store.originOf(opener.url)
+        val rule = origin?.let { Store.perm(it, "popups") }
+        fun keep() {
+            val at = tabs.indexOf(opener).let { if (it >= 0) it + 1 else tabs.size }
+            tabs.add(at, p)
+            selectTab(p)
+            updateTabCount()
+        }
+        fun drop(note: String?) {
+            destroyView(p)
+            if (note != null && opener === current) snack(note)
+        }
+        when {
+            url.startsWith("about:") -> drop(null)
+            host != null && Prefs.adBlock && AdBlock.isBlocked(host) -> drop("Blocked a pop-up ad")
+            rule == "block" -> drop("Pop-up blocked")
+            rule == "allow" -> keep()
+            site != null && site == opener.adSite -> keep()             // the site's own page (sign-in windows too)
+            sameUrl(p.popupTap, url) -> keep()                          // the link you tapped opens in a new tab
+            opener !== current || !tabs.contains(opener) -> drop(null)
+            else -> {
+                val fromHost = Uri.parse(opener.url).host ?: "This site"
+                val remember = com.google.android.material.checkbox.MaterialCheckBox(this).apply {
+                    text = "Remember for " + (opener.adSite ?: fromHost)
+                    isChecked = false
+                }
+                val shown = if (url.length > 120) url.take(120) + "…" else url
+                val box = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(24), dp(4), dp(24), 0)
+                    addView(TextView(this@MainActivity).apply {
+                        text = shown
+                        textSize = 13f
+                        setTextColor(color(com.google.android.material.R.attr.colorOnSurfaceVariant))
+                    })
+                    addView(remember)
+                }
+                var answered = false
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("$fromHost wants to open a new tab")
+                    .setView(box)
+                    .setPositiveButton("Allow") { _, _ ->
+                        answered = true
+                        if (remember.isChecked && origin != null) Store.setPerm(origin, "popups", "allow")
+                        if (p.webView != null) keep()
+                    }
+                    .setNegativeButton("Block") { _, _ ->
+                        answered = true
+                        if (remember.isChecked && origin != null) Store.setPerm(origin, "popups", "block")
+                        drop(null)
+                    }
+                    .setOnDismissListener { if (!answered) drop(null) }
+                    .show()
+            }
         }
     }
 
@@ -1531,7 +1613,8 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             if (https) "What you send to this site is encrypted" else "Don't enter passwords or card details here", null, null))
         col.addView(divider())
 
-        val permKinds = listOf(Triple("camera", "Camera", R.drawable.ic_camera), Triple("microphone", "Microphone", R.drawable.ic_mic), Triple("location", "Location", R.drawable.ic_location))
+        val permKinds = listOf(Triple("camera", "Camera", R.drawable.ic_camera), Triple("microphone", "Microphone", R.drawable.ic_mic),
+            Triple("location", "Location", R.drawable.ic_location), Triple("popups", "Pop-ups and new tabs", R.drawable.ic_open_new))
         fun stateText(v: String?) = when (v) { "allow" -> "Allowed"; "block" -> "Blocked"; else -> "Ask (default)" }
         var changed = false
         for ((key, label, icon) in permKinds) {
@@ -1550,7 +1633,7 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             col.addView(com.google.android.material.button.MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
                 text = "Reset permissions"
                 setOnClickListener {
-                    listOf("camera", "microphone", "location").forEach { Store.setPerm(origin, it, null) }
+                    listOf("camera", "microphone", "location", "popups").forEach { Store.setPerm(origin, it, null) }
                     dlg.dismiss(); t.webView?.reload()
                 }
             })

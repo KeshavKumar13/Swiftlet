@@ -37,6 +37,9 @@ class Tab(val id: Long, val private: Boolean) {
     var trBubbleAt = 0L      // a translation bubble was shown (its Copy button may use the clipboard)
     var blobPendingAt = 0L
     var scriptsInjected = false
+    // a new tab a page opened: kept out of sight until Swiftlet knows where it goes (pop-up ads)
+    var popupOpener: Tab? = null
+    var popupTap: String? = null       // the link you tapped just before (a real link opening in a new tab)
 
     val isNewTab get() = url.isEmpty() || url == NEW_TAB_URL
     val displayTitle get() = if (isNewTab) "New tab" else title.ifBlank { Store.hostOf(url) ?: url }
