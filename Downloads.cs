@@ -25,7 +25,8 @@ namespace Swiftlet
         [ScriptIgnore] public Action Sync;                                 // re-reads the engine's state
         [ScriptIgnore] public CoreWebView2 Core;                           // the page that started it
         [ScriptIgnore] public bool NeedsOk, OkPrompted;                    // SmartScreen is waiting for "Keep"
-        [ScriptIgnore] public int FullSince;
+        [ScriptIgnore] public int FullSince, OpErrors;
+        [ScriptIgnore] public bool SavedByApp;                             // a screenshot, a saved chat…
         public string Sha256, VtLevel, VtStatus, VtLink;                   // VirusTotal result
 
         public bool Active => State == "progress" || State == "paused";
@@ -41,6 +42,7 @@ namespace Swiftlet
         public static readonly List<DownloadItem> Items = Load();
         public static event Action Changed;
         public static event Action<DownloadItem> Started;
+        public static event Action<DownloadItem> Finished;
 
         static string ListFile => System.IO.Path.Combine(AppEnv.DataDir, "downloads.json");
         static long Now => (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
@@ -117,7 +119,7 @@ namespace Swiftlet
             Items.Insert(0, new DownloadItem
             {
                 Url = fromUrl, Path = path, Name = System.IO.Path.GetFileName(path), State = "done",
-                Total = size, Received = size, Started = Now, Finished = Now
+                Total = size, Received = size, Started = Now, Finished = Now, SavedByApp = true
             });
             Save();
             Notify(true);
@@ -273,29 +275,10 @@ namespace Swiftlet
                 switch (op.State)
                 {
                     case CoreWebView2DownloadState.Completed:
-                        d.State = "done";
-                        d.Path = op.ResultFilePath;
-                        d.Received = op.BytesReceived;
-                        if (d.Total <= 0) d.Total = d.Received;
-                        d.Finished = Now;
-                        d.Speed = 0;
-                        if (d.ReplaceTarget != null)
-                        {
-                            try
-                            {
-                                File.Delete(d.ReplaceTarget);
-                                File.Move(d.Path, d.ReplaceTarget);
-                                d.Path = d.ReplaceTarget;
-                            }
-                            catch { }
-                        }
-                        d.Name = System.IO.Path.GetFileName(d.Path);
-                        d.Op = null;
-                        if (d.NeedsOk) try { d.Core?.CloseDefaultDownloadDialog(); } catch { } // "Keep" was clicked
-                        d.NeedsOk = false;
-                        var done = d;
-                        Application.OpenForms.Cast<Form>().FirstOrDefault()?.BeginInvoke((Action)(() => VirusTotal.OnFinished(done)));
-                        break;
+                        string result = d.Path;
+                        try { result = op.ResultFilePath; d.Received = op.BytesReceived; } catch { }
+                        Finish(d, result);
+                        return; // Finish saves and tells the screens
                     case CoreWebView2DownloadState.Interrupted:
                         d.Speed = 0;
                         if (d.NeedsOk) try { d.Core?.CloseDefaultDownloadDialog(); } catch { }
@@ -325,6 +308,50 @@ namespace Swiftlet
             return d;
         }
 
+        /// <summary>A download is complete (told by the engine, or found finished on disk).</summary>
+        static void Finish(DownloadItem d, string path)
+        {
+            if (d.State == "done") return;
+            d.State = "done";
+            if (!string.IsNullOrEmpty(path)) d.Path = path;
+            if (d.Total <= 0) d.Total = d.Received;
+            if (d.Received <= 0 && File.Exists(d.Path)) d.Received = d.Total = new FileInfo(d.Path).Length;
+            d.Finished = Now;
+            d.Speed = 0;
+            d.Error = null;
+            if (d.ReplaceTarget != null)
+            {
+                try
+                {
+                    File.Delete(d.ReplaceTarget);
+                    File.Move(d.Path, d.ReplaceTarget);
+                    d.Path = d.ReplaceTarget;
+                }
+                catch { }
+            }
+            d.Name = System.IO.Path.GetFileName(d.Path);
+            d.Op = null;
+            if (d.NeedsOk) try { d.Core?.CloseDefaultDownloadDialog(); } catch { } // "Keep" was clicked
+            d.NeedsOk = false;
+            Save();
+            Notify(true);
+            Finished?.Invoke(d);
+            var done = d;
+            Application.OpenForms.Cast<Form>().FirstOrDefault()?.BeginInvoke((Action)(() => VirusTotal.OnFinished(done)));
+        }
+
+        /// <summary>The file is already complete in its folder (the engine just didn't say so).</summary>
+        static bool CompleteOnDisk(DownloadItem d)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(d.Path) || !File.Exists(d.Path)) return false;
+                long len = new FileInfo(d.Path).Length;
+                return d.Total > 0 ? len >= d.Total : len > 0 && len >= d.Received;
+            }
+            catch { return false; }
+        }
+
         // The engine's progress events don't always arrive, so progress is also read twice a second.
         static Timer poll;
         static void StartPolling()
@@ -345,23 +372,43 @@ namespace Swiftlet
                             if (got != d.Received) { d.Received = got; Notify(false); }
                             if (d.Total <= 0) d.Total = TotalOf(d.Op);
                             var state = d.Op.State;
-                            // all bytes are in but the file isn't finished: SmartScreen is waiting for "Keep"
-                            // (only programs and scripts: other files can take a few seconds while Windows scans them, and
-                            // opening the engine's panel for those would show its own, out-of-date list)
-                            if (state == CoreWebView2DownloadState.InProgress && d.Total > 0 && d.Received >= d.Total && IsRisky(d.Path))
+                            d.OpErrors = 0;
+                            // All bytes are in but the engine hasn't finished the file. Either it's done and just didn't
+                            // say so (then the file is complete on disk), or it's waiting for "Keep" in its own panel
+                            // (SmartScreen for programs; for other files, e.g. one that came over an insecure connection).
+                            if (state == CoreWebView2DownloadState.InProgress && d.Received > 0 && (d.Total <= 0 ? d.Speed <= 1 : d.Received >= d.Total))
                             {
                                 if (d.FullSince == 0) d.FullSince = Environment.TickCount;
-                                else if (!d.NeedsOk && Environment.TickCount - d.FullSince > 4000)
+                                int waited = Environment.TickCount - d.FullSince;
+                                if (waited > 2500 && !IsRisky(d.Path) && CompleteOnDisk(d)) { Finish(d, d.Path); continue; }
+                                if (!d.NeedsOk && waited > (IsRisky(d.Path) ? 4000 : 8000))
                                 {
                                     d.NeedsOk = true;
                                     Notify(true);
                                     if (!d.OkPrompted) Confirm(d);
                                 }
                             }
+                            else d.FullSince = 0;
                             if (state == CoreWebView2DownloadState.Completed && d.State != "done") d.Sync?.Invoke();
                             else if (state == CoreWebView2DownloadState.Interrupted && d.State == "progress") d.Sync?.Invoke();
                         }
-                        catch { }
+                        catch
+                        {
+                            // the page that started it is gone and the engine can't be asked any more:
+                            // go by what's on disk
+                            if (++d.OpErrors >= 4)
+                            {
+                                if (CompleteOnDisk(d)) Finish(d, d.Path);
+                                else
+                                {
+                                    d.State = "failed";
+                                    d.Error = "Stopped when its tab closed";
+                                    d.Op = null;
+                                    Save();
+                                    Notify(true);
+                                }
+                            }
+                        }
                     }
                     if (!any) poll.Stop();
                 };
@@ -433,7 +480,8 @@ namespace Swiftlet
             switch (d.State)
             {
                 case "progress":
-                    if (d.NeedsOk) return "Windows SmartScreen is checking this file: click “Keep” in the panel that opened (or Confirm)";
+                    if (d.NeedsOk) return IsRisky(d.Path) ? "Windows SmartScreen is checking this file: click “Keep” in the panel that opened (or Confirm)"
+                                                          : "Waiting for your OK: click “Keep” in the panel that opened (or Confirm)";
                     string s = d.Total > 0 ? Size(d.Received) + " of " + Size(d.Total) : Size(d.Received);
                     if (d.Speed > 1)
                     {
@@ -660,6 +708,226 @@ namespace Swiftlet
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             refresh.Dispose();
+            base.OnFormClosed(e);
+        }
+    }
+
+    /// <summary>
+    /// The small pop-up under the downloads button while a file downloads and right after (like Chrome's download bubble):
+    /// progress, then "Download complete" with Open file / Show in folder. It doesn't take the keyboard and goes away
+    /// by itself a few seconds after the download ends (not while the mouse is on it).
+    /// </summary>
+    class DownloadToast : Form
+    {
+        readonly Font titleFont = new Font("Segoe UI Semibold", 10f), nameFont = new Font("Segoe UI", 9.25f), smallFont = new Font("Segoe UI", 8.5f),
+                      iconFont = Theme.Icons(14f), closeFont = Theme.Icons(8f), btnFont = new Font("Segoe UI Semibold", 9f);
+        readonly Timer tick = new Timer { Interval = 250 };
+        public DownloadItem Item { get; private set; }
+        int endedAt;            // when the download stopped (0 = still going)
+        int hover = -2;         // button index under the mouse, -1 = close, -2 = none
+        bool mouseIn;
+        public event Action ShowAll;
+        public event Action<DownloadItem> Retry;
+        const int StayMs = 5000;
+
+        int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+
+        public DownloadToast()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            DoubleBuffered = true;
+            BackColor = Theme.MenuBack;
+            ClientSize = new Size(S(360), S(122));
+            Theme.RoundCorners(this);
+            tick.Tick += (s, e) => OnTick();
+        }
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x08000000 | 0x00000080; // no activate, tool window
+                cp.ClassStyle |= 0x20000;              // drop shadow
+                return cp;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x21) { m.Result = (IntPtr)3; return; } // WM_MOUSEACTIVATE → MA_NOACTIVATE
+            base.WndProc(ref m);
+        }
+
+        /// <summary>Shows (or switches to) a download.</summary>
+        public void Show(Form owner, Rectangle anchor, DownloadItem d)
+        {
+            Item = d;
+            endedAt = d.Active ? 0 : Environment.TickCount;
+            var wa = Screen.FromRectangle(anchor).WorkingArea;
+            Location = new Point(Math.Max(wa.Left, Math.Min(anchor.Right - Width + S(6), wa.Right - Width)), anchor.Bottom + S(4));
+            if (!Visible) Show(owner);
+            tick.Start();
+            Invalidate();
+        }
+
+        void OnTick()
+        {
+            var d = Item;
+            if (d == null) { Close(); return; }
+            if (endedAt == 0 && !d.Active) endedAt = Environment.TickCount;
+            if (endedAt != 0 && d.Active) endedAt = 0; // resumed
+            bool inside = Bounds.Contains(Cursor.Position);
+            if (inside != mouseIn) { mouseIn = inside; if (!inside) { hover = -2; } }
+            if (inside && endedAt != 0) endedAt = Environment.TickCount; // stays while you're on it
+            if (endedAt != 0 && Environment.TickCount - endedAt > StayMs) { Close(); return; }
+            Invalidate();
+        }
+
+        string Title(DownloadItem d)
+        {
+            int others = Downloads.Items.Count(x => x != d && x.State == "progress");
+            string more = others > 0 ? "  ·  " + others + " more downloading" : "";
+            switch (d.State)
+            {
+                case "progress": return (d.NeedsOk ? "Waiting for your OK" : "Downloading") + more;
+                case "paused": return "Paused" + more;
+                case "done": return (d.SavedByApp ? "Saved" : "Download complete") + more;
+                case "cancelled": return "Download cancelled" + more;
+                default: return "Download failed" + more;
+            }
+        }
+
+        List<(string label, string action)> Buttons(DownloadItem d)
+        {
+            var b = new List<(string, string)>();
+            if (d.State == "done" && d.FileExists) { b.Add(("Open file", "open")); b.Add(("Show in folder", "folder")); }
+            else if (d.State == "progress" && d.NeedsOk) { b.Add(("Keep file", "confirm")); b.Add(("Cancel", "cancel")); }
+            else if (d.State == "progress") b.Add(("Cancel", "cancel"));
+            else if (d.State == "paused") { b.Add(("Resume", "resume")); b.Add(("Cancel", "cancel")); }
+            else if (d.State == "failed" || d.State == "cancelled") b.Add(("Try again", "retry"));
+            b.Add(("All downloads", "all"));
+            return b;
+        }
+
+        List<Rectangle> ButtonRects(DownloadItem d)
+        {
+            var list = new List<Rectangle>();
+            int x = S(14), y = ClientSize.Height - S(40);
+            using (var g = CreateGraphics())
+                foreach (var b in Buttons(d))
+                {
+                    int w = TextRenderer.MeasureText(g, b.label, btnFont).Width + S(18);
+                    list.Add(new Rectangle(x, y, w, S(28)));
+                    x += w + S(6);
+                }
+            return list;
+        }
+
+        Rectangle CloseRect => new Rectangle(ClientSize.Width - S(36), S(8), S(28), S(28));
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var d = Item;
+            var g = e.Graphics;
+            g.Clear(Theme.MenuBack);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (Theme.IsWindows11) using (var p = new Pen(Theme.Border)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+            else Theme.DrawPopupBorder(g, this);
+            if (d == null) return;
+
+            // round icon: ✓ done, ↓ downloading, ! problem
+            bool ok = d.State == "done", bad = d.State == "failed" || d.VtLevel == "bad" || d.NeedsOk;
+            var ic = new Rectangle(S(14), S(14), S(32), S(32));
+            Theme.Fill(g, bad ? Color.FromArgb(40, Theme.CloseRed) : Color.FromArgb(Theme.IsDark ? 60 : 30, Theme.Accent), ic, ic.Width / 2f);
+            TextRenderer.DrawText(g, ok ? "\uE73E" : bad ? "\uE7BA" : d.State == "cancelled" ? "\uE711" : "\uE896", iconFont, ic,
+                bad ? Theme.CloseRed : Theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+
+            int left = S(58), right = ClientSize.Width - S(40);
+            TextRenderer.DrawText(g, Title(d), titleFont, new Rectangle(left, S(10), right - left, S(22)), Theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(g, d.Name ?? "", nameFont, new Rectangle(left, S(33), ClientSize.Width - left - S(14), S(20)), Theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            int y = S(56);
+            if (d.Active)
+            {
+                var bar = new Rectangle(left, y + S(2), ClientSize.Width - left - S(16), S(4));
+                Theme.Fill(g, Theme.Pressed, bar, S(2));
+                double frac = d.Total > 0 ? Math.Min(1, (double)d.Received / d.Total) : 0.15;
+                if (frac > 0) Theme.Fill(g, d.State == "paused" ? Theme.TextFaint : Theme.Accent,
+                    new Rectangle(bar.Left, bar.Top, Math.Max(S(4), (int)(bar.Width * frac)), bar.Height), S(2));
+                y += S(9);
+            }
+            TextRenderer.DrawText(g, Downloads.Status(d), smallFont, new Rectangle(left, y, ClientSize.Width - left - S(14), S(17)), Theme.TextMuted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+
+            var btns = Buttons(d);
+            var rects = ButtonRects(d);
+            for (int i = 0; i < btns.Count; i++)
+            {
+                var r = rects[i];
+                bool primary = i == 0 && btns[i].action != "all";
+                if (primary) Theme.Fill(g, hover == i ? ControlPaint.Light(Theme.Accent, 0.15f) : Theme.Accent, r, r.Height / 2f);
+                else if (hover == i) Theme.Fill(g, Theme.MenuHover, r, r.Height / 2f);
+                TextRenderer.DrawText(g, btns[i].label, btnFont, r, primary ? Theme.AccentText : Theme.Accent,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+            if (hover == -1) Theme.Fill(g, Theme.MenuHover, CloseRect, CloseRect.Width / 2f);
+            TextRenderer.DrawText(g, "\uE711", closeFont, CloseRect, Theme.TextMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        int HitTest(Point p)
+        {
+            if (Item == null) return -2;
+            if (CloseRect.Contains(p)) return -1;
+            var rects = ButtonRects(Item);
+            for (int i = 0; i < rects.Count; i++) if (rects[i].Contains(p)) return i;
+            return -2;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int h = HitTest(e.Location);
+            if (h != hover) { hover = h; Invalidate(); }
+            Cursor = h != -2 ? Cursors.Hand : Cursors.Default;
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hover = -2;
+            Invalidate();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left || Item == null) return;
+            int h = HitTest(e.Location);
+            if (h == -1) { Close(); return; }
+            if (h < 0) return;
+            var d = Item;
+            switch (Buttons(d)[h].action)
+            {
+                case "open": Downloads.Open(d); Close(); break;
+                case "folder": Downloads.ShowInFolder(d); Close(); break;
+                case "confirm": Downloads.Confirm(d); break;
+                case "cancel": Downloads.Cancel(d); break;
+                case "resume": Downloads.Resume(d); break;
+                case "retry": Close(); Retry?.Invoke(d); break;
+                case "all": Close(); ShowAll?.Invoke(); break;
+            }
+            Invalidate();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            tick.Dispose();
             base.OnFormClosed(e);
         }
     }

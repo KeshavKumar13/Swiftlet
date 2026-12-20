@@ -161,6 +161,7 @@ namespace Swiftlet
             AdBlock.Changed += OnAdBlockChanged;
             TorService.Changed += OnAdBlockChanged; // refreshes Settings pages too
             Downloads.Started += OnDownloadStarted;
+            Downloads.Finished += OnDownloadFinished;
             Favicons.Updated += OnFaviconsUpdated;
             Vault.Changed += OnVaultChanged;
             ApplyTheme();
@@ -177,7 +178,9 @@ namespace Swiftlet
             AdBlock.Changed -= OnAdBlockChanged;
             TorService.Changed -= OnAdBlockChanged;
             Downloads.Started -= OnDownloadStarted;
+            Downloads.Finished -= OnDownloadFinished;
             Favicons.Updated -= OnFaviconsUpdated;
+            if (toast != null && !toast.IsDisposed) toast.Close();
             Vault.Changed -= OnVaultChanged;
             ClosePicker();
             base.OnFormClosed(e);
@@ -201,13 +204,14 @@ namespace Swiftlet
             address.KeyDown += Address_KeyDown;
             address.Enter += (s, e) => BeginInvoke((Action)(() =>
             {
+                addressEdited = false;
                 string url = Current?.Url;
                 suppressSuggest = true; // focusing the bar shows the address; suggestions start when you type
                 address.Text = string.IsNullOrEmpty(url) || AppEnv.IsNewTab(url) || url == "about:blank" ? "" : url;
                 address.SelectAll();
                 suppressSuggest = false;
             }));
-            address.LostFocus += (s, e) => { UpdateChrome(); BeginInvoke((Action)HideSuggest); };
+            address.LostFocus += (s, e) => { addressEdited = false; UpdateChrome(); BeginInvoke((Action)HideSuggest); };
             address.TextChanged += (s, e) => OnAddressTyped();
             Deactivate += (s, e) => HideSuggest();
             navBar.Address.StarClicked += (s, e) => ToggleBookmark();
@@ -316,6 +320,7 @@ namespace Swiftlet
         void ShowDownloadsFlyout()
         {
             if (IsDisposed || downloadsBtn == null) return;
+            if (toast != null && !toast.IsDisposed) toast.Close();
             if (flyout != null && !flyout.IsDisposed) flyout.Close();
             flyout = new DownloadsFlyout();
             flyout.ShowAll += () => OpenSingleton(AppEnv.DownloadsUrl);
@@ -649,7 +654,37 @@ namespace Swiftlet
         {
             if (IsDisposed) return;
             UpdateDownloadsButton();
-            if (Form.ActiveForm == this && d.Private == isPrivate && AppSettings.Current.ShowDownloadsPanel) ShowDownloadsFlyout();
+            if (Form.ActiveForm == this && d.Private == isPrivate && AppSettings.Current.ShowDownloadsPanel) ShowDownloadToast(d);
+        }
+
+        /// <summary>A download finished while its pop-up was closed: show "Download complete" briefly, like Chrome.</summary>
+        void OnDownloadFinished(DownloadItem d)
+        {
+            if (IsDisposed || d.Private != isPrivate || !AppSettings.Current.ShowDownloadsPanel) return;
+            if (Form.ActiveForm != this) return;
+            if (toast != null && !toast.IsDisposed && toast.Visible && toast.Item != d && toast.Item.Active) return; // still showing another download
+            if (flyout != null && !flyout.IsDisposed) return;
+            ShowDownloadToast(d);
+        }
+
+        DownloadToast toast;
+
+        /// <summary>The small download pop-up under the downloads button (progress, then Open file / Show in folder).</summary>
+        void ShowDownloadToast(DownloadItem d)
+        {
+            if (IsDisposed || downloadsBtn == null || d == null) return;
+            if (flyout != null && !flyout.IsDisposed) return; // the full panel is open already
+            if (toast == null || toast.IsDisposed)
+            {
+                toast = new DownloadToast();
+                toast.ShowAll += () => OpenSingleton(AppEnv.DownloadsUrl);
+                toast.Retry += x => RetryDownload(x);
+                var t = toast;
+                t.FormClosed += (s, e) => { if (toast == t) toast = null; };
+            }
+            if (!downloadsBtn.Visible) UpdateDownloadsButton();
+            var owner = downloadsBtn.Owner;
+            toast.Show(this, owner.RectangleToScreen(downloadsBtn.Bounds), d);
         }
 
         void OnDownloadsChanged()
@@ -1785,6 +1820,10 @@ namespace Swiftlet
                 Downloads.OnDownloadStarting(this, core, e, isPrivate, d =>
                 {
                     tab.Navigating = null;
+                    // the page didn't change: the link was a file (stop the loading spinner)
+                    tab.Loading = false;
+                    tabStrip.LoadingChanged();
+                    if (blank && d != null) { tab.Title = "Downloading " + d.Name; tabStrip.Invalidate(); }
                     if (tab == Current) UpdateChrome();
                     if (!blank || d == null) return;
                     // the empty tab is only closed once the file has finished (closing it earlier could stop the download)
@@ -1911,8 +1950,11 @@ namespace Swiftlet
 
         // ================================================================== navigation
 
+        bool addressEdited;   // something was typed in the address bar since it got the cursor
+
         void Navigate(string url)
         {
+            addressEdited = false;
             var t = Current;
             if (t == null) { AddTab(url, true); return; }
             if (t.Core != null) NavigateTab(t, url);
@@ -2157,7 +2199,7 @@ namespace Swiftlet
                 ms.Position = 0;
                 try { using (var img = Image.FromStream(ms)) Clipboard.SetImage(img); } catch { }
                 Downloads.AddSaved(path, tab.Url);
-                ShowDownloadsFlyout();
+                ShowDownloadToast(Downloads.Items.FirstOrDefault());
             }
             catch (Exception ex) { Msg.Show(this, "Couldn't take the screenshot.\n\n" + ex.Message, AppEnv.AppName); }
         }
@@ -2415,7 +2457,7 @@ namespace Swiftlet
                 string path = await ChatExport.SaveAsync(this, data);
                 if (path == null) return;
                 Downloads.AddSaved(path, tab.Url);
-                ShowDownloadsFlyout();
+                ShowDownloadToast(Downloads.Items.FirstOrDefault());
             }
             catch (Exception ex) { Msg.Show(this, "Couldn't save the chat.\n\n" + ex.Message, "Save chat", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
@@ -2430,6 +2472,7 @@ namespace Swiftlet
         async void OnAddressTyped()
         {
             if (suppressSuggest || !address.Focused) return;
+            addressEdited = true;
             string text = address.Text;
             typedText = text;
             int gen = ++suggestGen;
@@ -2563,6 +2606,18 @@ namespace Swiftlet
             var t = Current;
             string url = t?.Url;
             if (!address.Focused) address.Text = DisplayUrl(url);
+            else if (!addressEdited)
+            {
+                // the bar has the cursor (a new tab focuses it) but nothing was typed: still show where the page is going
+                string full = string.IsNullOrEmpty(url) || AppEnv.IsNewTab(url) || url == "about:blank" ? "" : url;
+                if (address.Text != full)
+                {
+                    suppressSuggest = true;
+                    address.Text = full;
+                    address.SelectAll();
+                    suppressSuggest = false;
+                }
+            }
             navBar.Address.Glyph = string.IsNullOrEmpty(url) || AppEnv.IsNewTab(url) || url == "about:blank" ? "" // search
                                  : AppEnv.IsHome(url) ? ""                                                      // settings gear
                                  : url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? ""        // padlock
