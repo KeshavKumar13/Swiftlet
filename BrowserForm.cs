@@ -646,6 +646,11 @@ namespace Swiftlet
         void RetryDownload(DownloadItem d)
         {
             if (string.IsNullOrEmpty(d?.Url)) return;
+            if (!Downloads.CanRetry(d))
+            {
+                Msg.Show(this, "“" + d.Name + "” was made by the page itself, so it can't be downloaded again from here.\n\nGo back to the page and download it again.", "Try again");
+                return;
+            }
             Downloads.Remove(d);
             AddTab(d.Url, false); // becomes a download; the empty tab closes itself
         }
@@ -744,44 +749,48 @@ namespace Swiftlet
             dls.DropDownItems.Add(new ToolStripMenuItem("…"));
             dls.DropDownOpening += (s, e) => BuildDownloadsMenu(dls.DropDownItems);
             m.Add(dls);
-            m.Add(Item("Reopen closed tab", "Ctrl+Shift+T", (s, e) => ReopenClosedTab()));
-            var reopenWin = Item("Reopen closed window", null, (s, e) => ReopenClosedWindow());
-            var restoreSess = Item("Restore previous session", null, (s, e) => RestoreLastSession());
-            m.Add(reopenWin);
-            m.Add(restoreSess);
-            mainMenuBtn.DropDownOpening += (s, e) =>
-            {
-                reopenWin.Visible = closedWindows.Count > 0;
-                restoreSess.Visible = !isPrivate && CanRestoreLastSession;
-            };
+            if (!isPrivate) m.Add(Item("Extensions", null, (s, e) => BeginInvoke((Action)(() => extMenuBtn.ShowDropDown()))));
             m.Add(new ToolStripSeparator());
+
+            // the same menu on every page (like Chrome): page tools are grouped, and greyed out where they don't apply
             m.Add(Item("Find on page…", "Ctrl+F", (s, e) => ShowFind()));
+            var tr = Item("Translate", null, null);
             var trPage = Item("Translate page to English", null, (s, e) => TranslatePage(Current, "toggle"));
             var trArea = Item("Translate an area or picture…", null, (s, e) => StartAreaPick(Current));
+            tr.DropDownItems.Add(trPage);
+            tr.DropDownItems.Add(trArea);
+            if (!isTor) m.Add(tr);
+            var zoom = Item("Zoom", null, null);
+            zoom.DropDownItems.Add(Item("Zoom in", "Ctrl++", (s, e) => StepZoom(1)));
+            zoom.DropDownItems.Add(Item("Zoom out", "Ctrl+−", (s, e) => StepZoom(-1)));
+            zoom.DropDownItems.Add(Item("Reset to 100%", "Ctrl+0", (s, e) => StepZoom(0)));
+            m.Add(zoom);
+            m.Add(Item("Print…", "Ctrl+P", (s, e) => Current?.Core?.ShowPrintUI(CoreWebView2PrintDialogKind.Browser)));
             var saveChat = Item("Save this whole chat…", null, (s, e) => SaveChat());
-            if (!isTor) { m.Add(trPage); m.Add(trArea); }
             m.Add(saveChat);
+            m.Add(Item("Full screen", "F11", (s, e) => SetFullscreen(!fullscreen)));
             mainMenuBtn.DropDownOpening += (s, e) =>
             {
                 bool web = CanTranslate(Current);
-                trPage.Visible = trArea.Visible = web && !isTor;
+                tr.Enabled = web;
                 trPage.Text = Current != null && Current.TrOn ? "Show original (undo translation)" : "Translate page to English";
                 saveChat.Visible = ChatExport.SiteOf(Current?.Url) != null;
+                double z = 1;
+                try { z = Current?.View?.ZoomFactor ?? 1; } catch { }
+                zoom.Text = "Zoom (" + Math.Round(z * 100) + "%)";
             };
-            m.Add(Item("Zoom in", "Ctrl++", (s, e) => StepZoom(1)));
-            m.Add(Item("Zoom out", "Ctrl+−", (s, e) => StepZoom(-1)));
-            m.Add(Item("Reset zoom", "Ctrl+0", (s, e) => StepZoom(0)));
-            m.Add(Item("Print…", "Ctrl+P", (s, e) => Current?.Core?.ShowPrintUI(CoreWebView2PrintDialogKind.Browser)));
-            m.Add(Item("Full screen", "F11", (s, e) => SetFullscreen(!fullscreen)));
             m.Add(new ToolStripSeparator());
-            if (!isPrivate) m.Add(Item("Extensions", null, (s, e) => BeginInvoke((Action)(() => extMenuBtn.ShowDropDown()))));
-            m.Add(Item("Task manager", "Shift+Esc", (s, e) => Current?.Core?.OpenTaskManagerWindow()));
-            m.Add(Item("Developer tools", "F12", (s, e) => Current?.Core?.OpenDevToolsWindow()));
             m.Add(Item("Clear browsing data…", null, async (s, e) => await ClearDataAsync("browsing")));
+            var tools = Item("More tools", null, null);
+            tools.DropDownItems.Add(Item("Task manager", "Shift+Esc", (s, e) => Current?.Core?.OpenTaskManagerWindow()));
+            tools.DropDownItems.Add(Item("Developer tools", "F12", (s, e) => Current?.Core?.OpenDevToolsWindow()));
+            m.Add(tools);
             m.Add(new ToolStripSeparator());
             m.Add(Item("Settings", null, (s, e) => OpenSingleton(AppEnv.SettingsUrl)));
-            m.Add(Item("Check for updates", null, async (s, e) => await CheckForUpdatesAsync(false)));
-            m.Add(Item("About Swiftlet", null, (s, e) => OpenSingleton(AppEnv.SettingsUrl + "#about")));
+            var help = Item("Help", null, null);
+            help.DropDownItems.Add(Item("Check for updates", null, async (s, e) => await CheckForUpdatesAsync(false)));
+            help.DropDownItems.Add(Item("About Swiftlet", null, (s, e) => OpenSingleton(AppEnv.SettingsUrl + "#about")));
+            m.Add(help);
         }
 
         static string Short(string s, int max) => string.IsNullOrEmpty(s) ? "" : s.Length <= max ? s : s.Substring(0, max - 1).TrimEnd() + "…";
@@ -791,6 +800,10 @@ namespace Swiftlet
         {
             items.Clear();
             items.Add(Item("Show full history", "Ctrl+H", (s, e) => OpenSingleton(AppEnv.HistoryUrl)));
+            var reopen = Item("Reopen closed tab", "Ctrl+Shift+T", (s, e) => ReopenClosedTab());
+            reopen.Enabled = closedTabs.Count > 0 || closedWindows.Count > 0;
+            items.Add(reopen);
+            if (!isPrivate && CanRestoreLastSession) items.Add(Item("Restore previous session", null, (s, e) => RestoreLastSession()));
             if (closedTabs.Count > 0 || closedWindows.Count > 0)
             {
                 items.Add(new ToolStripSeparator());
@@ -1770,6 +1783,10 @@ namespace Swiftlet
                     tab.Navigating = e.Uri;
                 tab.Loading = true;
                 tabStrip.LoadingChanged();
+                // a page is opening and nothing was typed in the bar: hand the cursor to the page (like Chrome),
+                // so the address shows normally instead of staying selected for typing
+                if (tab == Current && address.Focused && !addressEdited && !e.Uri.StartsWith("about:", StringComparison.OrdinalIgnoreCase) && !AppEnv.IsNewTab(e.Uri))
+                    BeginInvoke((Action)(() => { if (address.Focused && !addressEdited) { HideSuggest(); tab.View?.Focus(); } }));
                 if (tab == Current) UpdateChrome();
             };
             core.NavigationCompleted += (s, e) =>
@@ -2614,7 +2631,7 @@ namespace Swiftlet
                 {
                     suppressSuggest = true;
                     address.Text = full;
-                    address.SelectAll();
+                    address.SelectionStart = address.Text.Length; // no highlight
                     suppressSuggest = false;
                 }
             }

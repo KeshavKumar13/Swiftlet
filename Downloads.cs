@@ -272,6 +272,7 @@ namespace Swiftlet
             };
             d.Sync = () =>
             {
+                if (d.State == "done") return; // already finished (late or stray engine events change nothing)
                 switch (op.State)
                 {
                     case CoreWebView2DownloadState.Completed:
@@ -380,8 +381,10 @@ namespace Swiftlet
                             {
                                 if (d.FullSince == 0) d.FullSince = Environment.TickCount;
                                 int waited = Environment.TickCount - d.FullSince;
-                                if (waited > 2500 && !IsRisky(d.Path) && CompleteOnDisk(d)) { Finish(d, d.Path); continue; }
-                                if (!d.NeedsOk && waited > (IsRisky(d.Path) ? 4000 : 8000))
+                                // (never while Windows may still be scanning a file that's to replace another: moving it
+                                // during the scan makes the scan fail; the engine's own "done" handles that case)
+                                if (waited > 6000 && d.ReplaceTarget == null && !IsRisky(d.Path) && CompleteOnDisk(d)) { Finish(d, d.Path); continue; }
+                                if (!d.NeedsOk && waited > (IsRisky(d.Path) ? 4000 : 15000))
                                 {
                                     d.NeedsOk = true;
                                     Notify(true);
@@ -429,6 +432,10 @@ namespace Swiftlet
         }
 
         // ------------------------------------------------------------------ actions
+
+        /// <summary>Only web addresses can be fetched again (not files a page made itself: blob:/data:).</summary>
+        public static bool CanRetry(DownloadItem d) =>
+            d?.Url != null && (d.Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || d.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
 
         public static void Pause(DownloadItem d) { try { d.Op?.Pause(); } catch { } }
         public static void Resume(DownloadItem d) { try { d.Op?.Resume(); } catch { } }
@@ -505,7 +512,7 @@ namespace Swiftlet
         {
             id = d.Id, name = d.Name, url = d.Url, path = d.Path, state = d.State, status = Status(d),
             total = d.Total, received = d.Received, started = d.Started, exists = d.FileExists,
-            canPause = d.State == "progress" && d.Op != null && !d.NeedsOk, canResume = d.State == "paused" && d.Op != null,
+            canPause = d.State == "progress" && d.Op != null && !d.NeedsOk, canResume = d.State == "paused" && d.Op != null, canRetry = CanRetry(d),
             needsOk = d.NeedsOk, vt = d.VtLevel, vtLink = d.VtLink, vtStatus = d.VtStatus
         }).ToList();
     }
@@ -576,7 +583,7 @@ namespace Swiftlet
             else if (d.State == "progress") { b.Add(("", "cancel")); if (d.Op != null) b.Add(("", "pause")); }
             else if (d.State == "paused") { b.Add(("", "cancel")); if (d.Op != null) b.Add(("", "resume")); }
             else if (d.State == "done" && d.FileExists) b.Add(("", "folder"));
-            else if (d.State == "failed" || d.State == "cancelled") b.Add(("", "retry"));
+            else if ((d.State == "failed" || d.State == "cancelled") && Downloads.CanRetry(d)) b.Add(("", "retry"));
             return b;
         }
 
@@ -809,7 +816,7 @@ namespace Swiftlet
             else if (d.State == "progress" && d.NeedsOk) { b.Add(("Keep file", "confirm")); b.Add(("Cancel", "cancel")); }
             else if (d.State == "progress") b.Add(("Cancel", "cancel"));
             else if (d.State == "paused") { b.Add(("Resume", "resume")); b.Add(("Cancel", "cancel")); }
-            else if (d.State == "failed" || d.State == "cancelled") b.Add(("Try again", "retry"));
+            else if ((d.State == "failed" || d.State == "cancelled") && Downloads.CanRetry(d)) b.Add(("Try again", "retry"));
             b.Add(("All downloads", "all"));
             return b;
         }

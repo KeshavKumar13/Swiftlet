@@ -103,7 +103,7 @@
         (d.canPause ? '<button class="ib" data-a="pause">Pause</button>' : "") +
         (d.canResume ? '<button class="ib primary" data-a="resume">Resume</button>' : "") +
         (active ? '<button class="ib" data-a="cancel">Cancel</button>' : "") +
-        (d.state === "failed" || d.state === "cancelled" || (d.state === "done" && !d.exists) ? '<button class="ib primary" data-a="retry">Retry</button>' : "") +
+        (d.canRetry && (d.state === "failed" || d.state === "cancelled" || (d.state === "done" && !d.exists)) ? '<button class="ib primary" data-a="retry">Retry</button>' : "") +
         (!active ? '<button class="ib x" data-a="remove" aria-label="Remove from list">×</button>' : "") +
         '</div></div>';
     });
