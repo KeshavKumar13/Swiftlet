@@ -191,6 +191,7 @@ class MainActivity : AppCompatActivity() {
             if (tabs.isNotEmpty()) selectTab(tabs.last()) else openTab(homeUrl(), false, true, null)
         }
         Work.uiDelayed(4000) { if (!isFinishing) Updater.check(this, false) }
+        if (!Prefs.bool("asked_bar_position", false)) Work.uiDelayed(600) { if (!isFinishing) askBarPosition() }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -289,6 +290,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun color(attr: Int) = MaterialColors.getColor(rootFrame, attr)
+
+    private fun setBarBottom(bottom: Boolean) {
+        Prefs.put("bar_bottom", bottom)
+        applyBarPosition()
+        updateUi()
+    }
+
+    /** First start: top (like Chrome) or bottom (like Edge and Firefox's option)? Changeable any time in the menu. */
+    private fun askBarPosition() {
+        Prefs.put("asked_bar_position", true)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Where do you want the address bar?")
+            .setMessage("You can change this any time from ⋮ → Address bar to top / bottom.")
+            .setPositiveButton("Bottom") { _, _ -> setBarBottom(true) }
+            .setNegativeButton("Top") { _, _ -> setBarBottom(false) }
+            .show()
+    }
 
     private fun snack(text: String, action: String? = null, onAction: (() -> Unit)? = null) {
         val s = Snackbar.make(rootFrame, text, Snackbar.LENGTH_LONG)
@@ -741,12 +759,10 @@ class MainActivity : AppCompatActivity() {
             }
             "nt.focus" -> if (t.isNewTab) focusAddress()
             "nt.ready" -> if (t.isNewTab) fillNewTab(t)
-            "nt.remove" -> if (t.isNewTab) {
-                val url = m.optString("url")
-                Store.history.removeAll { Store.hostOf(it.url) == Store.hostOf(url) }
-                Store.saveHistory()
-                fillNewTab(t)
-            }
+            "nt.private" -> if (t.isNewTab) openTab(homeUrl(), true, true, null)
+            "nt.bookmarks" -> if (t.isNewTab) openList("bookmarks")
+            "nt.history" -> if (t.isNewTab) openList("history")
+            "nt.remove" -> if (t.isNewTab) removeShortcut(t, m.optString("url"))
         }
     }
 
@@ -994,7 +1010,11 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
         val tint = ColorStateList.valueOf(fg)
         for (b in listOf(btnBack, btnForward, btnHome, btnMenu, btnReload, btnChat)) b.imageTintList = tint
         tabCount.setTextColor(fg)
-        tabCount.backgroundTintList = tint
+        tabCount.background = android.graphics.drawable.GradientDrawable().apply {
+            setStroke(dp(2), fg)
+            cornerRadius = dp(6).toFloat()
+            setColor(Color.TRANSPARENT)
+        }
         window.statusBarColor = bar
         window.navigationBarColor = bar
         val ctl = WindowCompat.getInsetsController(window, window.decorView)
@@ -1190,6 +1210,8 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             items += MenuEntry(R.drawable.ic_homescreen, "Add to Home screen") { addToHome(t) }
             items += MenuEntry(R.drawable.ic_print, "Print / PDF") { printPage(t) }
         }
+        items += MenuEntry(if (Prefs.barBottom) R.drawable.ic_up else R.drawable.ic_down,
+            if (Prefs.barBottom) "Address bar to top" else "Address bar to bottom") { setBarBottom(!Prefs.barBottom) }
         items += MenuEntry(R.drawable.ic_settings, "Settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
         items += MenuEntry(R.drawable.ic_exit, "Quit") { saveSession(); finishAndRemoveTask() }
 
@@ -1320,6 +1342,7 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             add("Download image") { startDownload(t, image, userAgent(false), null, null) }
             if (image.startsWith("http")) add("Copy image address") { copyText(image) }
         }
+        if (t.isNewTab && !link.isNullOrEmpty() && link.startsWith("http")) add("Remove from shortcuts") { removeShortcut(t, link) }
         if (labels.isEmpty()) return
         MaterialAlertDialogBuilder(this)
             .setTitle((link ?: image ?: "").let { if (it.length > 80) it.take(80) + "…" else it })
@@ -1669,10 +1692,42 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
 
     // ================================================================== New tab page
 
+    /** Hides a site from the New tab shortcuts (its history stays). */
+    private fun removeShortcut(t: Tab, url: String) {
+        val host = Store.hostOf(url) ?: return
+        val hidden = Prefs.ntHidden.toMutableSet()
+        hidden.add(host)
+        Prefs.ntHidden = hidden
+        fillNewTab(t)
+        snack("Shortcut removed", "Undo") {
+            Prefs.ntHidden = Prefs.ntHidden.toMutableSet().apply { remove(host) }
+            fillNewTab(t)
+        }
+    }
+
+    private val starterSites = listOf(
+        "https://www.google.com/" to "Google",
+        "https://www.youtube.com/" to "YouTube",
+        "https://www.wikipedia.org/" to "Wikipedia",
+        "https://mail.google.com/" to "Gmail",
+        "https://www.amazon.in/" to "Amazon",
+        "https://github.com/" to "GitHub",
+        "https://chatgpt.com/" to "ChatGPT",
+        "https://news.google.com/" to "News",
+    )
+
     private fun fillNewTab(t: Tab) {
         val wv = t.webView ?: return
         val tiles = JSONArray()
-        val sites = Store.topSites(8)
+        val hidden = Prefs.ntHidden
+        val sites = Store.topSites(16).filter { Store.hostOf(it.url) !in hidden }.take(8).toMutableList()
+        // a new install has no history yet: start with well-known sites, like Firefox and Chrome
+        for ((u, name) in starterSites) {
+            if (sites.size >= 8) break
+            val host = Store.hostOf(u)
+            if (host in hidden || sites.any { Store.hostOf(it.url) == host }) continue
+            sites.add(Visit(u, name, 0, 0))
+        }
         for (v in sites) {
             val host = Store.hostOf(v.url) ?: continue
             val o = JSONObject().put("url", v.url).put("title", v.title.ifBlank { host }).put("host", host)
@@ -1683,7 +1738,7 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             }
             tiles.put(o)
         }
-        val data = JSONObject().put("tiles", tiles).put("private", t.private).put("engine", Prefs.engineName)
+        val data = JSONObject().put("tiles", tiles).put("private", t.private).put("engine", Prefs.engineName).put("webIcons", !t.private)
         wv.evaluateJavascript("window.render&&render($data)", null)
     }
 

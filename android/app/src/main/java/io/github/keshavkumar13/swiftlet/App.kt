@@ -73,6 +73,11 @@ object Prefs {
     val chatButton get() = bool("chat_button", true)
     val autoUpdate get() = bool("auto_update", true)
 
+    /** Sites removed from the New tab shortcuts. */
+    var ntHidden: Set<String>
+        get() = p.getStringSet("nt_hidden", emptySet()) ?: emptySet()
+        set(v) = p.edit().putStringSet("nt_hidden", HashSet(v)).apply()
+
     var adAllowSites: Set<String>
         get() = p.getStringSet("adblock_allow", emptySet()) ?: emptySet()
         set(v) = p.edit().putStringSet("adblock_allow", HashSet(v)).apply()
