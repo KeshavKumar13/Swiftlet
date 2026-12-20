@@ -1,6 +1,10 @@
 package io.github.keshavkumar13.swiftlet
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.pm.PackageInstaller
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -213,6 +217,49 @@ object Updater {
             return
         }
         pendingFile = null
+        Toast.makeText(act, "Installing the update… Swiftlet will close and update", Toast.LENGTH_LONG).show()
+        Work.bg {
+            try {
+                sessionInstall(act, file)
+            } catch (e: Exception) {
+                // older or unusual phones: Android's installer screen instead
+                Work.ui { viewInstall(act, file) }
+            }
+        }
+    }
+
+    /**
+     * Installs through Android's app-update service (what app stores use). From Android 12, once Swiftlet has
+     * installed one update itself, the next ones go through without the installer screen; otherwise Android shows
+     * its confirmation (InstallReceiver opens it).
+     */
+    private fun sessionInstall(act: Activity, file: File) {
+        val installer = act.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        params.setAppPackageName(act.packageName)
+        params.setSize(file.length())
+        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        val id = installer.createSession(params)
+        val session = installer.openSession(id)
+        try {
+            file.inputStream().use { input ->
+                session.openWrite("swiftlet.apk", 0, file.length()).use { out ->
+                    input.copyTo(out, 64 * 1024)
+                    session.fsync(out)
+                }
+            }
+            val intent = Intent(act, InstallReceiver::class.java).setAction(InstallReceiver.ACTION)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val sender = PendingIntent.getBroadcast(act, id, intent, flags)
+            session.commit(sender.intentSender)
+            session.close()
+        } catch (e: Exception) {
+            try { session.abandon() } catch (_: Exception) { }
+            throw e
+        }
+    }
+
+    private fun viewInstall(act: Activity, file: File) {
         try {
             val uri = FileProvider.getUriForFile(act, act.packageName + ".files", file)
             val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
@@ -229,5 +276,28 @@ object Updater {
         if (Build.VERSION.SDK_INT >= 26 && !act.packageManager.canRequestPackageInstalls()) return
         if (!f.exists()) { pendingFile = null; return }
         install(act, f)
+    }
+}
+
+/** Hears back from Android's app-update service: shows Android's confirmation when it's needed, or why it failed. */
+class InstallReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val confirm = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java) ?: return
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try { ctx.startActivity(confirm) } catch (_: Exception) { }
+            }
+            PackageInstaller.STATUS_SUCCESS -> Unit // Swiftlet is replaced and restarts when opened
+            PackageInstaller.STATUS_FAILURE_ABORTED -> Toast.makeText(ctx, "Update cancelled", Toast.LENGTH_SHORT).show()
+            else -> {
+                val why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "unknown problem"
+                Toast.makeText(ctx, "The update wasn't installed: $why", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION = "io.github.keshavkumar13.swiftlet.INSTALL_STATUS"
     }
 }

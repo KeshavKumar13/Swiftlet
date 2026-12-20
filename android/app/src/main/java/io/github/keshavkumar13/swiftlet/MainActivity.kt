@@ -309,7 +309,7 @@ class MainActivity : AppCompatActivity() {
         Prefs.put("asked_bar_position", true)
         MaterialAlertDialogBuilder(this)
             .setTitle("Where do you want the address bar?")
-            .setMessage("You can change this any time from ⋮ → Address bar to top / bottom.")
+            .setMessage("You can change this any time in ⋮ → Settings → Address bar at the bottom.")
             .setPositiveButton("Bottom") { _, _ -> setBarBottom(true) }
             .setNegativeButton("Top") { _, _ -> setBarBottom(false) }
             .show()
@@ -1229,8 +1229,7 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             items += MenuEntry(R.drawable.ic_homescreen, "Add to Home screen") { addToHome(t) }
             items += MenuEntry(R.drawable.ic_print, "Print / PDF") { printPage(t) }
         }
-        items += MenuEntry(if (Prefs.barBottom) R.drawable.ic_up else R.drawable.ic_down,
-            if (Prefs.barBottom) "Address bar to top" else "Address bar to bottom") { setBarBottom(!Prefs.barBottom) }
+        items += MenuEntry(R.drawable.ic_refresh, "Check for updates") { Updater.check(this, true) }
         items += MenuEntry(R.drawable.ic_settings, "Settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
         items += MenuEntry(R.drawable.ic_exit, "Quit") { saveSession(); finishAndRemoveTask() }
 
