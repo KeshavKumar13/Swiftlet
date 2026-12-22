@@ -189,7 +189,7 @@ footer{max-width:860px;margin:0 auto;padding:12px 24px 40px;color:var(--muted);f
             owner.Controls.Add(wv);
             try
             {
-                if (pdfEnv == null)
+                if (pdfEnv == null || pdfEnv.IsFaulted || pdfEnv.IsCanceled) // a failed start is tried again next time
                     pdfEnv = CoreWebView2Environment.CreateAsync(null, Path.Combine(AppEnv.DataDir, "PdfProfile"), new CoreWebView2EnvironmentOptions());
                 await wv.EnsureCoreWebView2Async(await pdfEnv);
                 var core = wv.CoreWebView2;

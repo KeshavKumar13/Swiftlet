@@ -428,13 +428,16 @@ namespace Swiftlet
         /// <summary>A message with your own button labels. Returns the index of the button clicked (the last one on Esc).</summary>
         public static int Choose(IWin32Window owner, string text, string caption, MessageBoxIcon icon, params string[] labels)
         {
-            var specs = labels.Select((l, i) => (l, (DialogResult)(100 + i))).ToArray();
-            var r = Build(owner, text, caption, icon, specs, 0);
-            int idx = (int)r - 100;
-            return idx >= 0 && idx < labels.Length ? idx : labels.Length - 1;
+            // Each button reports its own number. (A button's DialogResult can only be one of Windows' few values —
+            // OK, Cancel, Yes, No… — so numbering them through it made every one of these questions fail.)
+            int chosen = -1;
+            var specs = labels.Select(l => (l, DialogResult.None)).ToArray();
+            Build(owner, text, caption, icon, specs, 0, i => chosen = i);
+            return chosen >= 0 && chosen < labels.Length ? chosen : labels.Length - 1;
         }
 
-        static DialogResult Build(IWin32Window owner, string text, string caption, MessageBoxIcon icon, (string, DialogResult)[] specs, int defIndex)
+        static DialogResult Build(IWin32Window owner, string text, string caption, MessageBoxIcon icon, (string, DialogResult)[] specs, int defIndex,
+            Action<int> picked = null)
         {
             var ownerForm = owner as Form ?? (owner as Control)?.FindForm() ?? Form.ActiveForm;
             int dpi = ownerForm != null && ownerForm.IsHandleCreated ? ownerForm.DeviceDpi : 96;
@@ -477,10 +480,16 @@ namespace Swiftlet
                 PillButton defaultBtn = null;
                 for (int i = specs.Length - 1; i >= 0; i--)
                 {
-                    var b = new PillButton { Text = specs[i].Item1, DialogResult = specs[i].Item2, Size = new Size(bw, bh), Location = new Point(x, y), Primary = i == defIndex };
+                    int index = i;
+                    var b = new PillButton { Text = specs[i].Item1, Size = new Size(bw, bh), Location = new Point(x, y), Primary = i == defIndex };
+                    if (picked == null) b.DialogResult = specs[i].Item2;
+                    else b.Click += (s, e) => { picked(index); f.DialogResult = DialogResult.OK; };
                     f.Controls.Add(b);
                     if (i == defIndex) defaultBtn = b;
-                    if (specs[i].Item2 == DialogResult.Cancel || specs[i].Item2 == DialogResult.No || specs.Length == 1 || (int)specs[i].Item2 == 99 + specs.Length) f.CancelButton = b;
+                    // Esc: the last button of your own labels, else the right-most Cancel / No (or the only button)
+                    bool cancels = picked != null ? i == specs.Length - 1
+                                 : specs[i].Item2 == DialogResult.Cancel || specs[i].Item2 == DialogResult.No || specs.Length == 1;
+                    if (cancels && f.CancelButton == null) f.CancelButton = b;
                     x -= bw + gap;
                 }
                 f.AcceptButton = defaultBtn;
