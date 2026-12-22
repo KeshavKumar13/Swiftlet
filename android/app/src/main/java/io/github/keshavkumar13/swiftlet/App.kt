@@ -33,6 +33,9 @@ class App : Application() {
 /** Background work and getting back to the screen. */
 object Work {
     val io: ExecutorService = Executors.newFixedThreadPool(4)
+    /** One thread for saving files, so they're written in the order they changed (a newer save can't be overtaken). */
+    private val diskThread: ExecutorService = Executors.newSingleThreadExecutor()
+    fun disk(block: () -> Unit) { diskThread.execute { try { block() } catch (_: Throwable) { } } }
     private val main = Handler(Looper.getMainLooper())
     fun bg(block: () -> Unit) { io.execute { try { block() } catch (_: Throwable) { } } }
     fun ui(block: () -> Unit) { main.post(block) }
@@ -68,6 +71,7 @@ object Prefs {
     val textZoom get() = int("text_zoom", 100)
     val desktopDefault get() = bool("desktop_default", false)
     val pullRefresh get() = bool("pull_refresh", true)
+    val pip get() = bool("pip", true)
     val translateButton get() = bool("translate_button", true)
     val translateAlways get() = bool("translate_always", false)
     val chatButton get() = bool("chat_button", true)

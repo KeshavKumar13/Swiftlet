@@ -30,6 +30,7 @@ namespace Swiftlet
         public bool ShowAllBookmarksButton { get; set; } = true;
         public string StartupMode { get; set; } = "newtab";   // newtab, continue (restore last session), home
         public bool UiSounds { get; set; } = true;            // soft sounds when menus and messages open
+        public int SleepTabsAfter { get; set; } = 60;         // minutes in the background before a tab sleeps (0 = never)
 
         // downloads
         public string DownloadFolder { get; set; } = "";       // empty = the Windows Downloads folder
@@ -543,6 +544,8 @@ namespace Swiftlet
         static readonly string file = Path.Combine(AppEnv.DataDir, "history.tsv");
         static List<HistoryEntry> items;
         static bool dirty;
+        /// <summary>Goes up whenever the history changes (the address bar's suggestions rebuild their index then).</summary>
+        public static int Version;
 
         public static List<HistoryEntry> All { get { if (items == null) Load(); return items; } }
 
@@ -579,11 +582,12 @@ namespace Swiftlet
             var last = list.Count > 0 ? list[list.Count - 1] : null;
             if (last != null && last.Url == url && Now - last.Time < 30000)
             {
-                if (!string.IsNullOrWhiteSpace(title) && last.Title != title) { last.Title = title; dirty = true; }
+                if (!string.IsNullOrWhiteSpace(title) && last.Title != title) { last.Title = title; dirty = true; Version++; }
                 return;
             }
             var e = new HistoryEntry { Time = Now, Url = url, Title = string.IsNullOrWhiteSpace(title) ? url : title };
             list.Add(e);
+            Version++;
             if (list.Count > Max) { list.RemoveAt(0); dirty = true; }
             try
             {
@@ -598,7 +602,7 @@ namespace Swiftlet
             if (Skip(url) || string.IsNullOrWhiteSpace(title)) return;
             var list = All;
             for (int i = list.Count - 1; i >= 0 && i >= list.Count - 20; i--)
-                if (list[i].Url == url) { if (list[i].Title != title) { list[i].Title = title; dirty = true; } return; }
+                if (list[i].Url == url) { if (list[i].Title != title) { list[i].Title = title; dirty = true; Version++; } return; }
         }
 
         public static void Delete(IEnumerable<long> times)
@@ -606,6 +610,7 @@ namespace Swiftlet
             var set = new HashSet<long>(times);
             All.RemoveAll(e => set.Contains(e.Time));
             dirty = true;
+            Version++;
             Flush();
         }
 
@@ -613,6 +618,7 @@ namespace Swiftlet
         {
             All.Clear();
             dirty = true;
+            Version++;
             Flush();
         }
 
@@ -628,6 +634,7 @@ namespace Swiftlet
             list.Sort((a, b) => a.Time.CompareTo(b.Time));
             if (list.Count > Max) list.RemoveRange(0, list.Count - Max);
             dirty = true;
+            Version++;
             Flush();
             return added;
         }

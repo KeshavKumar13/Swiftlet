@@ -45,18 +45,75 @@ namespace Swiftlet
         static bool LooksLikeUrl(string t) =>
             t.IndexOf(' ') < 0 && (t.Contains("://") || (t.Contains(".") && !t.EndsWith(".")) || t.StartsWith("localhost", StringComparison.OrdinalIgnoreCase));
 
+        // ------------------------------------------------------------ the index typing searches
+        // History and bookmarks, one row per address, prepared once (and again only after they change),
+        // so a key press doesn't go through thousands of history entries making lower-case copies.
+
+        sealed class Entry
+        {
+            public string Url, Bare, Hay, MarkTitle, VisitTitle;
+            public int Visits;
+            public long Last;
+            public bool Marked;
+        }
+
+        static List<Entry> index;
+        static List<KeyValuePair<string, int>> hostRank;   // sites, most visited first
+        static int builtHistory = -1, builtMarks = -1, marksVersion;
+        static bool hooked;
+
+        static List<Entry> Index()
+        {
+            if (!hooked) { hooked = true; Bookmarks.Changed += () => marksVersion++; }
+            if (index != null && builtHistory == History.Version && builtMarks == marksVersion) return index;
+            var map = new Dictionary<string, Entry>(StringComparer.Ordinal);
+            var hosts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var h in History.All)
+            {
+                if (string.IsNullOrEmpty(h.Url)) continue;
+                if (!map.TryGetValue(h.Url, out var e)) map[h.Url] = e = new Entry { Url = h.Url };
+                e.Visits++;
+                if (h.Time >= e.Last) { e.Last = h.Time; if (!string.IsNullOrWhiteSpace(h.Title)) e.VisitTitle = h.Title; }
+                else if (e.VisitTitle == null && !string.IsNullOrWhiteSpace(h.Title)) e.VisitTitle = h.Title;
+            }
+            foreach (var b in Bookmarks.Links())
+            {
+                if (string.IsNullOrEmpty(b.Url)) continue;
+                if (!map.TryGetValue(b.Url, out var e)) map[b.Url] = e = new Entry { Url = b.Url };
+                e.Marked = true;
+                if (e.MarkTitle == null) e.MarkTitle = b.Title ?? "";
+            }
+            var list = new List<Entry>(map.Count);
+            foreach (var e in map.Values)
+            {
+                e.Bare = Bare(e.Url);
+                e.Hay = ((e.MarkTitle ?? "") + " " + (e.VisitTitle ?? "") + " " + e.Bare).ToLowerInvariant();
+                string host = Host(e.Url).ToLowerInvariant();
+                if (host.Length > 0)
+                {
+                    hosts.TryGetValue(host, out int n);
+                    hosts[host] = n + e.Visits + (e.Marked ? 1 : 0);
+                }
+                list.Add(e);
+            }
+            hostRank = hosts.OrderByDescending(kv => kv.Value).ToList();
+            index = list;
+            builtHistory = History.Version;
+            builtMarks = marksVersion;
+            return list;
+        }
+
         /// <summary>The address the typed text completes to (inline, like Firefox: "goo" → "google.com/"), or null.</summary>
         public static string InlineCompletion(string typed)
         {
             string t = (typed ?? "").Trim().ToLowerInvariant();
             if (t.Length < 2 || t.IndexOf(' ') >= 0 || t.Contains("://")) return null;
             if (t.StartsWith("www.")) t = t.Substring(4);
-            // most visited sites whose address starts with what was typed
-            var hosts = History.All.Select(h => Host(h.Url).ToLowerInvariant())
-                .Concat(Bookmarks.Links().Select(b => Host(b.Url).ToLowerInvariant()))
-                .Where(h => h.Length > t.Length && h.StartsWith(t, StringComparison.Ordinal))
-                .GroupBy(h => h).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
-            return hosts == null ? null : hosts + "/";
+            Index();
+            // the most visited site whose address starts with what was typed
+            foreach (var kv in hostRank)
+                if (kv.Key.Length > t.Length && kv.Key.StartsWith(t, StringComparison.Ordinal)) return kv.Key + "/";
+            return null;
         }
 
         static int Recency(long ms)
@@ -71,21 +128,34 @@ namespace Swiftlet
             string q = (typed ?? "").Trim();
             if (q.Length == 0) return new List<Suggestion>();
             var words = q.ToLowerInvariant().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            bool Matches(string title, string url)
+            var found = new List<Hit>();
+            foreach (var e in Index())
             {
-                string hay = ((title ?? "") + " " + Bare(url)).ToLowerInvariant();
-                return words.All(w => hay.Contains(w));
+                bool all = true;
+                foreach (var w in words) if (e.Hay.IndexOf(w, StringComparison.Ordinal) < 0) { all = false; break; }
+                if (!all) continue;
+                int prefix = e.Bare.StartsWith(q, StringComparison.OrdinalIgnoreCase) ? 500 : 0;
+                int markScore = e.Marked ? 1000 + prefix : -1;
+                int visitScore = e.Visits > 0 ? e.Visits * 10 + Recency(e.Last) + prefix : -1;
+                found.Add(new Hit { E = e, Score = Math.Max(markScore, visitScore), AsMark = markScore >= visitScore });
             }
-            var marks = Bookmarks.Links().Where(b => Matches(b.Title, b.Url))
-                .Select(b => new { b.Url, b.Title, Score = 1000 + (Bare(b.Url).StartsWith(q, StringComparison.OrdinalIgnoreCase) ? 500 : 0), Kind = "bookmark" });
-            var visits = History.All.Where(h => Matches(h.Title, h.Url)).GroupBy(h => h.Url)
-                .Select(g => new { Url = g.Key, Title = g.Last().Title, Score = g.Count() * 10 + Recency(g.Max(x => x.Time))
-                    + (Bare(g.Key).StartsWith(q, StringComparison.OrdinalIgnoreCase) ? 500 : 0), Kind = "history" });
-            return marks.Concat(visits).GroupBy(x => x.Url).Select(g => g.OrderByDescending(x => x.Score).First())
-                .OrderByDescending(x => x.Score).Take(max)
-                .Select(x => new Suggestion { Kind = x.Kind, Title = string.IsNullOrWhiteSpace(x.Title) ? Bare(x.Url) : x.Title, Detail = Bare(x.Url).TrimEnd('/'), Target = x.Url, Fill = x.Url })
-                .ToList();
+            return found.OrderByDescending(x => x.Score).Take(max).Select(x =>
+            {
+                var e = x.E;
+                string title = x.AsMark ? e.MarkTitle : e.VisitTitle;
+                if (string.IsNullOrWhiteSpace(title)) title = !string.IsNullOrWhiteSpace(e.VisitTitle) ? e.VisitTitle : e.MarkTitle;
+                return new Suggestion
+                {
+                    Kind = x.AsMark ? "bookmark" : "history",
+                    Title = string.IsNullOrWhiteSpace(title) ? e.Bare : title,
+                    Detail = e.Bare.TrimEnd('/'),
+                    Target = e.Url,
+                    Fill = e.Url
+                };
+            }).ToList();
         }
+
+        sealed class Hit { public Entry E; public int Score; public bool AsMark; }
 
         /// <summary>The search engine's own suggestions (OpenSearch format: ["query", ["s1", "s2", …]]).</summary>
         public static async Task<List<string>> RemoteAsync(string typed)
@@ -207,8 +277,14 @@ namespace Swiftlet
                 string glyph = row.Kind == "history" ? "" : row.Kind == "bookmark" ? "" : row.Kind == "visit" ? "" : "";
                 Image fav = row.Kind == "history" || row.Kind == "bookmark" || row.Kind == "visit" ? Favicons.Get(row.Target) : null;
                 var ir = new Rectangle(r.Left + S(10), r.Top, S(20), r.Height);
-                if (fav != null) try { g.DrawImage(fav, ir.Left + (ir.Width - S(16)) / 2, r.Top + (r.Height - S(16)) / 2, S(16), S(16)); } catch { fav = null; }
+                if (fav != null)
+                {
+                    // Favicons.Get hands out a copy: draw it, then let it go (each repaint used to leave one behind)
+                    try { g.DrawImage(fav, ir.Left + (ir.Width - S(16)) / 2, r.Top + (r.Height - S(16)) / 2, S(16), S(16)); }
+                    catch { fav.Dispose(); fav = null; }
+                }
                 if (fav == null) TextRenderer.DrawText(g, glyph, iconFont, ir, Theme.TextMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                else fav.Dispose();
                 int x = r.Left + S(42);
                 var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
                 // the part that matches what was typed is plain; the rest is bold, like Chrome and Firefox

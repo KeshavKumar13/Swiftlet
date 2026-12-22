@@ -6,9 +6,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.webkit.CookieManager
-import android.webkit.WebStorage
-import android.webkit.WebView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.preference.EditTextPreference
@@ -16,12 +13,16 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import androidx.webkit.WebViewCompat
 import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 class SettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         Updater.resumePending(this)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        Store.flush()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,27 +98,5 @@ class SettingsFragment : PreferenceFragmentCompat() {
         } catch (_: Exception) {
             try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) { }
         }
-    }
-
-    private fun clearData() {
-        val ctx = requireContext()
-        val names = arrayOf("Browsing history", "Cookies and site data", "Cached images and files", "Download list")
-        val checked = booleanArrayOf(true, false, true, false)
-        MaterialAlertDialogBuilder(ctx)
-            .setTitle("Clear browsing data")
-            .setMultiChoiceItems(names, checked) { _, i, on -> checked[i] = on }
-            .setPositiveButton("Clear") { _, _ ->
-                if (checked[0]) Store.clearHistory()
-                if (checked[1]) {
-                    CookieManager.getInstance().removeAllCookies(null)
-                    CookieManager.getInstance().flush()
-                    WebStorage.getInstance().deleteAllData()
-                }
-                if (checked[2]) try { WebView(ctx).apply { clearCache(true); destroy() } } catch (_: Exception) { }
-                if (checked[3]) Store.clearDownloads()
-                Toast.makeText(ctx, "Cleared", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 }

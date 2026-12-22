@@ -74,6 +74,7 @@
     <h1><img src="logo.png" alt="">Settings</h1>
     <a href="#appearance">Appearance</a>
     <a href="#onstart">On startup</a>
+    <a href="#performance">Performance</a>
     <a href="#startup">Home page &amp; search</a>
     <a href="#autofill">Passwords &amp; autofill</a>
     <a href="#bookmarks">Bookmarks</a>
@@ -122,6 +123,23 @@
           <div class="text"><div class="label">Restore previous session</div>
             <div class="sub" id="restoreSub">Reopen the tabs and windows from the last time Swiftlet was open. Also in the ⋯ menu.</div></div>
           <button class="btn" id="restoreSession">Restore</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="performance">
+      <h2>Performance</h2>
+      <div class="card">
+        <div class="item">
+          <div class="text"><div class="label">Put tabs to sleep</div>
+            <div class="sub">A tab you haven't looked at for this long stops using the processor and frees most of its memory. It wakes up instantly, where you left it. Tabs playing sound never sleep.</div></div>
+          <select id="sleepTabs">
+            <option value="0">Never</option>
+            <option value="15">After 15 minutes</option>
+            <option value="30">After 30 minutes</option>
+            <option value="60">After 1 hour</option>
+            <option value="180">After 3 hours</option>
+          </select>
         </div>
       </div>
     </section>
@@ -643,6 +661,11 @@
     $("dataDir").textContent = m.dataDir || "";
     $("restart").classList.toggle("show", !!m.restartNeeded);
     $("sounds").checked = s.UiSounds !== false;
+    var sl = String(s.SleepTabsAfter == null ? 60 : s.SleepTabsAfter);
+    if (!$("sleepTabs").querySelector('option[value="' + sl + '"]')) {
+      var o = document.createElement("option"); o.value = sl; o.textContent = "After " + sl + " minutes"; $("sleepTabs").appendChild(o);
+    }
+    $("sleepTabs").value = sl;
     var sm = document.querySelector('input[name=startup][value=' + (s.StartupMode || "newtab") + ']');
     if (sm) sm.checked = true;
     $("restoreSession").disabled = !m.canRestore;
@@ -759,6 +782,7 @@
   $("importPw").onclick = function () { send({ cmd: "pw.import" }); };
   $("exportPw").onclick = function () { send({ cmd: "pw.export" }); };
   $("sounds").onchange = function () { s.UiSounds = this.checked; save(); };
+  $("sleepTabs").onchange = function () { s.SleepTabsAfter = parseInt(this.value, 10) || 0; save(); };
   Array.prototype.forEach.call(document.querySelectorAll("input[name=startup]"), function (r) {
     r.onchange = function () { if (this.checked) { s.StartupMode = this.value; save(); } };
   });

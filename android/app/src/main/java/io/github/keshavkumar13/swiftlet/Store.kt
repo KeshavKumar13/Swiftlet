@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.LruCache
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,7 +18,8 @@ class SavedTab(val url: String, val title: String, val private: Boolean)
 
 /**
  * Everything Swiftlet keeps: bookmarks, history, downloads, site permissions, favicons and open tabs.
- * Small JSON files in the app's private folder. Changed on the main thread, written in the background.
+ * Small JSON files in the app's private folder. Changed on the main thread; saved a moment later
+ * (several changes close together are written once), with the files made and written in the background.
  */
 object Store {
     private lateinit var dir: File
@@ -64,12 +67,31 @@ object Store {
         if (f.exists()) JSONArray(f.readText()) else null
     } catch (_: Exception) { null }
 
-    private fun write(name: String, text: String) {
-        Work.bg {
-            synchronized(this) {
-                val tmp = File(dir, "$name.tmp")
-                tmp.writeText(text)
-                tmp.renameTo(File(dir, name))
+    // ------------------------------------------------------------ saving
+    // file name → takes a copy of the data now (on the main thread) and returns what makes the file's text
+    private val pending = LinkedHashMap<String, () -> (() -> String)>()
+    private val main by lazy { Handler(Looper.getMainLooper()) }
+    private val flushSoon = Runnable { flush() }
+
+    private fun queue(name: String, snapshot: () -> (() -> String)) {
+        pending[name] = snapshot
+        main.removeCallbacks(flushSoon)
+        main.postDelayed(flushSoon, 800)
+    }
+
+    /** Writes everything waiting to be saved (also when Swiftlet goes to the background). */
+    fun flush() {
+        main.removeCallbacks(flushSoon)
+        if (pending.isEmpty()) return
+        val jobs = pending.entries.map { Pair(it.key, it.value()) }
+        pending.clear()
+        Work.disk {
+            for ((name, make) in jobs) {
+                try {
+                    val tmp = File(dir, "$name.tmp")
+                    tmp.writeText(make())
+                    if (!tmp.renameTo(File(dir, name))) { File(dir, name).delete(); tmp.renameTo(File(dir, name)) }
+                } catch (_: Throwable) { }
             }
         }
     }
@@ -86,10 +108,14 @@ object Store {
         return existing == null
     }
 
-    fun saveBookmarks() {
-        val a = JSONArray()
-        for (b in bookmarks) a.put(JSONObject().put("title", b.title).put("url", b.url).put("time", b.time))
-        write("bookmarks.json", a.toString())
+    fun saveBookmarks() = queue("bookmarks.json") {
+        val copy = bookmarks.map { Bookmark(it.title, it.url, it.time) }
+        val make: () -> String = {
+            val a = JSONArray()
+            for (b in copy) a.put(JSONObject().put("title", b.title).put("url", b.url).put("time", b.time))
+            a.toString()
+        }
+        make
     }
 
     // ------------------------------------------------------------ history
@@ -113,10 +139,14 @@ object Store {
         saveHistory()
     }
 
-    fun saveHistory() {
-        val a = JSONArray()
-        for (v in history) a.put(JSONObject().put("url", v.url).put("title", v.title).put("time", v.time).put("visits", v.visits))
-        write("history.json", a.toString())
+    fun saveHistory() = queue("history.json") {
+        val copy = history.map { Visit(it.url, it.title, it.time, it.visits) }
+        val make: () -> String = {
+            val a = JSONArray()
+            for (v in copy) a.put(JSONObject().put("url", v.url).put("title", v.title).put("time", v.time).put("visits", v.visits))
+            a.toString()
+        }
+        make
     }
 
     /** Most-visited sites for the New tab page (one per site). */
@@ -137,11 +167,15 @@ object Store {
         saveDownloads()
     }
 
-    fun saveDownloads() {
-        val a = JSONArray()
-        for (d in downloads) a.put(JSONObject().put("id", d.id).put("name", d.name).put("url", d.url).put("time", d.time)
-            .put("uri", d.uri ?: "").put("mime", d.mime ?: ""))
-        write("downloads.json", a.toString())
+    fun saveDownloads() = queue("downloads.json") {
+        val copy = downloads.toList()
+        val make: () -> String = {
+            val a = JSONArray()
+            for (d in copy) a.put(JSONObject().put("id", d.id).put("name", d.name).put("url", d.url).put("time", d.time)
+                .put("uri", d.uri ?: "").put("mime", d.mime ?: ""))
+            a.toString()
+        }
+        make
     }
 
     // ------------------------------------------------------------ site permissions
@@ -151,16 +185,25 @@ object Store {
         val m = sitePerms.getOrPut(origin) { mutableMapOf() }
         if (value == null) m.remove(kind) else m[kind] = value
         if (m.isEmpty()) sitePerms.remove(origin)
-        val o = JSONObject()
-        for ((k, v) in sitePerms) o.put(k, JSONObject(v as Map<*, *>))
-        write("siteperms.json", o.toString())
+        queue("siteperms.json") {
+            val copy = sitePerms.mapValues { HashMap(it.value) }
+            val make: () -> String = {
+                val o = JSONObject()
+                for ((k, v) in copy) o.put(k, JSONObject(v as Map<*, *>))
+                o.toString()
+            }
+            make
+        }
     }
 
     // ------------------------------------------------------------ open tabs
-    fun saveSession(tabs: List<SavedTab>, selected: Int) {
-        val a = JSONArray()
-        for (t in tabs) a.put(JSONObject().put("url", t.url).put("title", t.title))
-        write("session.json", JSONObject().put("tabs", a).put("selected", selected).toString())
+    fun saveSession(tabs: List<SavedTab>, selected: Int) = queue("session.json") {
+        val make: () -> String = {
+            val a = JSONArray()
+            for (t in tabs) a.put(JSONObject().put("url", t.url).put("title", t.title))
+            JSONObject().put("tabs", a).put("selected", selected).toString()
+        }
+        make
     }
 
     fun readSession(): Pair<List<SavedTab>, Int> {
@@ -181,8 +224,12 @@ object Store {
 
     fun saveIcon(host: String, bmp: Bitmap) {
         val small = if (bmp.width > 64) Bitmap.createScaledBitmap(bmp, 64, 64 * bmp.height / bmp.width.coerceAtLeast(1), true) else bmp
+        // the same icon as last time (every visit to the site sends it): nothing to save
+        val old = iconCache.get(host)
+        if (old != null && old.width == small.width && old.height == small.height && old.config == small.config &&
+            try { old.sameAs(small) } catch (_: Exception) { false }) return
         iconCache.put(host, small)
-        Work.bg {
+        Work.disk {
             val d = File(dir, "icons").apply { mkdirs() }
             File(d, safe(host) + ".png").outputStream().use { small.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }

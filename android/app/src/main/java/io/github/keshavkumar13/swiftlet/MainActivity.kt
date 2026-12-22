@@ -2,7 +2,10 @@ package io.github.keshavkumar13.swiftlet
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.app.PictureInPictureParams
 import android.app.SearchManager
+import android.content.ComponentCallbacks2
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -27,6 +30,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.util.Base64
 import android.util.Patterns
+import android.util.Rational
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -144,6 +148,10 @@ class MainActivity : AppCompatActivity() {
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var printView: WebView? = null
+    private var videoW = 0              // the full-screen video's shape (portrait videos aren't turned sideways)
+    private var videoH = 0
+    private var reloadIcon = 0
+    private var scriptsKey = ""
     private var suppressWatcher = false
     private var suggestGen = 0
     private var lastNight = false
@@ -177,6 +185,8 @@ class MainActivity : AppCompatActivity() {
         setupBack()
         applyBarPosition()
         cleanupPrivateProfiles()
+        AdBlock.enabled = Prefs.adBlock
+        scriptsKey = scriptsKey()
 
         // tabs: after a theme change (kept in memory), else the last session
         val survivors = survivingTabs
@@ -204,6 +214,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         saveSession()
+        Store.flush()
         CookieManager.getInstance().flush()
     }
 
@@ -212,9 +223,50 @@ class MainActivity : AppCompatActivity() {
         Updater.resumePending(this)
         current?.let { if (it.isNewTab) fillNewTab(it) } // pins / bookmarks may have changed
         applyBarPosition()
+        AdBlock.enabled = Prefs.adBlock
+        refreshPageScripts()
         for (t in tabs) t.webView?.let { applySettings(it, t) }
         refresh.isEnabled = Prefs.pullRefresh
         updateUi()
+    }
+
+    /** Android is short of memory: background tabs go to sleep now (their page history is kept). */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        val low = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+        if (low) for (t in tabs) if (t !== current && t.webView != null) sleepTab(t)
+    }
+
+    // ------------------------------------------------------------------ picture-in-picture for full-screen videos
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 12 and later go to picture-in-picture by themselves (setAutoEnterEnabled)
+        if (customView != null && Build.VERSION.SDK_INT in 26..30 && Prefs.pip)
+            try { enterPictureInPictureMode(pipParams(false)) } catch (_: Exception) { }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // the small window was closed (not opened back up): stop the video, like Chrome
+        if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            current?.webView?.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(m){try{m.pause()}catch(e){}})", null)
+            exitFullscreen()
+        }
+    }
+
+    @androidx.annotation.RequiresApi(26)
+    private fun pipParams(autoEnter: Boolean): PictureInPictureParams {
+        val b = PictureInPictureParams.Builder()
+        val w = videoW; val h = videoH
+        if (w > 0 && h > 0) {
+            // Android accepts shapes between 1:2.39 and 2.39:1
+            val r = (w.toDouble() / h).coerceIn(1 / 2.39 + 0.01, 2.39 - 0.01)
+            b.setAspectRatio(Rational((r * 1000).toInt(), 1000))
+        } else b.setAspectRatio(Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(autoEnter)
+        return b.build()
     }
 
     override fun onDestroy() {
@@ -278,7 +330,7 @@ class MainActivity : AppCompatActivity() {
         refresh.setColorSchemeColors(MaterialColors.getColor(refresh, com.google.android.material.R.attr.colorPrimary))
         refresh.setOnChildScrollUpCallback { _, _ -> (current?.webView?.scrollY ?: 0) > 0 || current?.isNewTab == true }
         refresh.setOnRefreshListener {
-            current?.webView?.reload()
+            current?.let { reloadTab(it) }
             Work.uiDelayed(600) { refresh.isRefreshing = false }
         }
         refresh.isEnabled = Prefs.pullRefresh
@@ -382,17 +434,25 @@ class MainActivity : AppCompatActivity() {
         return wv
     }
 
+    /** Phones with little memory (Android's "low RAM" devices) keep fewer pages loaded. */
+    private val maxBackground by lazy {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        if (am?.isLowRamDevice == true) 2 else 5
+    }
+
     /** At most 6 pages stay loaded; older tabs sleep (their history is kept) and wake up when opened. */
     private fun trimLiveViews() {
         val live = tabs.filter { it.webView != null && it !== current }.sortedBy { it.lastUsed }
-        val extra = live.size - 5
+        val extra = live.size - maxBackground
         if (extra <= 0) return
-        for (t in live.take(extra)) {
-            val b = Bundle()
-            try { t.webView?.saveState(b); t.savedState = b } catch (_: Exception) { }
-            captureThumb(t)
-            destroyView(t)
-        }
+        for (t in live.take(extra)) sleepTab(t)
+    }
+
+    private fun sleepTab(t: Tab) {
+        val b = Bundle()
+        try { t.webView?.saveState(b); t.savedState = b } catch (_: Exception) { }
+        captureThumb(t)
+        destroyView(t)
     }
 
     private fun destroyView(t: Tab) {
@@ -425,6 +485,27 @@ class MainActivity : AppCompatActivity() {
         updateTabCount()
         if (tabsOverlay.visibility == View.VISIBLE) refreshSwitcher()
         if (undo && !t.private && !t.isNewTab) snack("Tab closed", "Undo") { reopenClosedTab() }
+    }
+
+    /** Closes all normal (or all private) tabs at once, without waking up sleeping ones on the way. */
+    private fun closeAll(private: Boolean) {
+        val gone = tabs.filter { it.private == private }
+        if (gone.isEmpty()) return
+        val wasCurrent = current != null && current in gone
+        for (t in gone) {
+            if (!t.private && !t.isNewTab && t.url.isNotEmpty()) closedTabs.addLast(SavedTab(t.url, t.title, false))
+            tabs.remove(t)
+            destroyView(t)
+        }
+        while (closedTabs.size > 25) closedTabs.removeFirst()
+        if (private) dropPrivateProfile()
+        if (wasCurrent) {
+            current = null
+            val next = tabs.lastOrNull()
+            if (next != null) selectTab(next) else openTab(homeUrl(), false, true, null)
+        }
+        updateTabCount()
+        refreshSwitcher()
     }
 
     private fun reopenClosedTab() {
@@ -529,7 +610,7 @@ class MainActivity : AppCompatActivity() {
         wv.addJavascriptInterface(Bridge(t), "SwiftletAndroid")
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
-                WebViewCompat.addDocumentStartJavaScript(wv, pageScripts(), setOf("*"))
+                t.scripts = WebViewCompat.addDocumentStartJavaScript(wv, pageScripts(), setOf("*"))
                 t.scriptsInjected = true
             } catch (_: Exception) { }
         }
@@ -542,8 +623,27 @@ class MainActivity : AppCompatActivity() {
     private fun pageScripts(): String {
         val sb = StringBuilder()
         if (Prefs.adBlock) sb.append(AdBlock.cosmeticScript()).append("\n")
+        sb.append(Downloads.keepBlobsScript).append("\n")
         sb.append(Scripts.translate(this))
         return sb.toString()
+    }
+
+    /** What the page scripts depend on: when it changes (ad blocker on/off, a site allowed), open tabs get the new scripts. */
+    private fun scriptsKey() = Prefs.adBlock.toString() + "|" + Prefs.adAllowSites.sorted().joinToString(",")
+
+    private fun refreshPageScripts() {
+        val key = scriptsKey()
+        if (key == scriptsKey) return
+        scriptsKey = key
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        val js = pageScripts()
+        for (t in tabs) {
+            val wv = t.webView ?: continue
+            try {
+                t.scripts?.remove()
+                t.scripts = WebViewCompat.addDocumentStartJavaScript(wv, js, setOf("*"))
+            } catch (_: Exception) { }
+        }
     }
 
     /** Settings that can change while tabs are open. */
@@ -560,8 +660,19 @@ class MainActivity : AppCompatActivity() {
     /** Looks like Chrome (sites that block "in-app browsers", like Google sign-in, then work). */
     private fun userAgent(desktop: Boolean): String {
         if (desktop) return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        return mobileUa
+    }
+
+    private val mobileUa: String by lazy {
         val def = try { WebSettings.getDefaultUserAgent(this) } catch (_: Exception) { Net.UA }
-        return def.replace("; wv", "").replace(Regex(" Version/\\d+(\\.\\d+)*"), "")
+        def.replace("; wv", "").replace(Regex(" Version/\\d+(\\.\\d+)*"), "")
+    }
+
+    /** Reload, or try the address again after "Can't reach this page" (reloading that would only show it again). */
+    private fun reloadTab(t: Tab) {
+        val wv = t.webView ?: return
+        val err = t.errorUrl
+        if (err != null) wv.loadUrl(err) else wv.reload()
     }
 
     private fun loadInCurrent(url: String) {
@@ -577,9 +688,15 @@ class MainActivity : AppCompatActivity() {
 
     private inner class PageClient(private val t: Tab) : WebViewClient() {
         private var errorShown = false
+        private var errorPageComing = false   // Swiftlet's own "Can't reach this page" is being put in
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url.toString()
+            // a new tab a page opened: where it goes is known now, before anything loads (blocked ones never load)
+            if (t.popupOpener != null && request.isForMainFrame && !url.startsWith("about:")) {
+                decidePopup(t, url)
+                if (t.webView !== view) return true
+            }
             val scheme = request.url.scheme?.lowercase() ?: return false
             if (scheme in setOf("http", "https", "file", "about", "data", "blob", "javascript")) return false
             if (!request.isForMainFrame && !request.hasGesture()) return true
@@ -590,13 +707,16 @@ class MainActivity : AppCompatActivity() {
             if (t.popupOpener != null) {
                 if (url.startsWith("about:")) return
                 decidePopup(t, url)
-                if (t.webView == null) return // blocked
+                if (t.webView !== view) return // blocked
             }
-            errorShown = false
+            if (errorPageComing) errorPageComing = false
+            else { errorShown = false; t.errorUrl = null }
             t.url = url
             t.loading = true
-            t.adsBlocked = 0
-            t.adSite = AdBlock.siteOf(Uri.parse(url).host)
+            t.adsBlocked.set(0)
+            val site = AdBlock.siteOf(Uri.parse(url).host)
+            t.adSite = site
+            t.adAllowed = AdBlock.allowedOn(site)
             t.trOn = false
             t.trAllowed = false
             t.pageLang = null
@@ -608,9 +728,12 @@ class MainActivity : AppCompatActivity() {
             t.loading = false
             t.url = url
             if (!t.scriptsInjected) view.evaluateJavascript(pageScripts(), null)
+            // Swiftlet's "Can't reach this page" (also when you come back to it with Back): not a visit, and Reload retries
+            val onErrorPage = errorShown || view.title == ERROR_TITLE
+            if (onErrorPage && url.startsWith("http")) t.errorUrl = url
             if (t.isNewTab) fillNewTab(t)
-            else if (!t.private && !errorShown && url.startsWith("http")) Store.addVisit(url, view.title ?: "")
-            if (!t.isNewTab && url.startsWith("http") && !errorShown) {
+            else if (!t.private && !onErrorPage && url.startsWith("http")) Store.addVisit(url, view.title ?: "")
+            if (!t.isNewTab && url.startsWith("http") && !onErrorPage) {
                 val site = AdBlock.siteOf(Uri.parse(url).host)
                 if (Prefs.translateAlways || (t.trStickySite != null && t.trStickySite == site)) translatePage(t, "auto")
             }
@@ -622,13 +745,14 @@ class MainActivity : AppCompatActivity() {
             if (t === current) updateUi()
         }
 
+        // runs on the page engine's own thread, for every picture, script and frame the page asks for
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-            if (!Prefs.adBlock || request.isForMainFrame) return null
+            if (!AdBlock.enabled || request.isForMainFrame) return null
             val host = request.url.host ?: return null
             val site = t.adSite
-            if (site != null && (host == site || host.endsWith(".$site"))) return null
-            if (AdBlock.allowedOn(site) || !AdBlock.isBlocked(host)) return null
-            Work.ui { t.adsBlocked++ }
+            if (site != null && host.endsWith(site) && (host.length == site.length || host[host.length - site.length - 1] == '.')) return null
+            if (t.adAllowed || !AdBlock.isBlocked(host)) return null
+            t.adsBlocked.incrementAndGet()
             return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", null, ByteArrayInputStream(ByteArray(0)))
         }
 
@@ -638,7 +762,9 @@ class MainActivity : AppCompatActivity() {
             if (code == WebViewClient.ERROR_HOST_LOOKUP || code == WebViewClient.ERROR_CONNECT || code == WebViewClient.ERROR_TIMEOUT ||
                 code == WebViewClient.ERROR_PROXY_AUTHENTICATION || code == WebViewClient.ERROR_UNKNOWN) {
                 errorShown = true
+                errorPageComing = true
                 val url = request.url.toString()
+                t.errorUrl = url
                 view.loadDataWithBaseURL(url, errorPage(url, error.description?.toString() ?: ""), "text/html", "UTF-8", url)
             }
         }
@@ -675,7 +801,8 @@ class MainActivity : AppCompatActivity() {
 
         override fun onReceivedTitle(view: WebView, title: String?) {
             t.title = title ?: ""
-            if (!t.private && t.url.startsWith("http")) Store.updateTitle(t.url, t.title)
+            // (the error page's title isn't the site's: it mustn't replace the name the site has in your history)
+            if (!t.private && t.url.startsWith("http") && t.title != ERROR_TITLE) Store.updateTitle(t.url, t.title)
             if (t === current) updateUi()
         }
 
@@ -701,9 +828,10 @@ class MainActivity : AppCompatActivity() {
             p.popupTap = tapped
             val wv = createWebView(p)
             p.webView = wv
+            p.progress = 100
             transport.webView = wv
             resultMsg.sendToTarget()
-            Work.uiDelayed(4000) { if (p.popupOpener != null) decidePopup(p, "about:blank") } // it never went anywhere
+            checkPopupLater(p, 0)
             return true
         }
 
@@ -735,11 +863,29 @@ class MainActivity : AppCompatActivity() {
         override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     }
 
-    /** Messages from page scripts (translator, chat saver, New tab page, blob downloads). */
+    /** Messages from page scripts (translator, chat saver, New tab page, error page, files made by pages). */
     private inner class Bridge(private val t: Tab) {
         @android.webkit.JavascriptInterface
         fun post(json: String) {
             Work.ui { onPageMessage(t, json) }
+        }
+
+        // A file the page made (blob:) comes in pieces; they're written to disk right here, on the bridge's own thread.
+        @android.webkit.JavascriptInterface
+        fun blobStart(id: String, name: String, mime: String): Boolean =
+            Downloads.blobStart(applicationContext, t, id, Downloads.tidyName(name.ifBlank { t.blobName }, mime), mime)
+
+        @android.webkit.JavascriptInterface
+        fun blobPart(id: String, base64: String): Boolean = Downloads.blobPart(t, id, base64)
+
+        @android.webkit.JavascriptInterface
+        fun blobEnd(id: String, ok: Boolean) {
+            Downloads.blobEnd(applicationContext, t, id, ok, t.url) { name ->
+                if (!isFinishing) {
+                    if (name != null) snack("Saved $name in Downloads", "Open") { Store.downloads.firstOrNull()?.let { Downloads.open(this@MainActivity, it) } }
+                    else snack("Couldn't save this file")
+                }
+            }
         }
     }
 
@@ -749,7 +895,8 @@ class MainActivity : AppCompatActivity() {
         when (m.optString("cmd")) {
             "tr.lang" -> { t.pageLang = m.optString("lang"); if (t === current) updateUi() }
             "tr.state" -> {
-                t.trOn = m.optBoolean("on")
+                // only translations Swiftlet started count (being "on" lets the page use Copy)
+                t.trOn = m.optBoolean("on") && t.trAllowed
                 t.trStickySite = if (t.trOn) AdBlock.siteOf(Uri.parse(t.url).host) else null
                 if (t === current) updateUi()
             }
@@ -771,16 +918,11 @@ class MainActivity : AppCompatActivity() {
                     Work.ui { if (t.webView === wv) wv.evaluateJavascript(js, null) }
                 }
             }
-            "tr.copy" -> if (t.trOn || System.currentTimeMillis() - t.trBubbleAt < 30 * 60 * 1000L) copyText(m.optString("text"))
+            "tr.copy" -> if ((t.trOn && t.trAllowed) || System.currentTimeMillis() - t.trBubbleAt < 5 * 60 * 1000L) copyText(m.optString("text"))
             "chat.export" -> onChatExported(t, m)
-            "dl.blob" -> if (System.currentTimeMillis() - t.blobPendingAt < 60000) {
-                t.blobPendingAt = 0
-                val data = m.optString("data")
-                if (data.isEmpty()) { snack("Couldn't save this file"); return }
-                val name = Downloads.saveDataUrl(this, data, m.optString("name"), t.url)
-                if (name != null) snack("Saved $name in Downloads", "Open") { Store.downloads.firstOrNull()?.let { Downloads.open(this, it) } }
-                else snack("Couldn't save this file")
-            }
+            // Swiftlet's "Can't reach this page": remember what to try again (also after going back to it)
+            "err.page" -> m.optString("url").let { u -> if (u.startsWith("http") && sameUrl(u, t.url)) t.errorUrl = u }
+            "err.retry" -> m.optString("url").let { u -> if (u.startsWith("http://") || u.startsWith("https://")) wv.loadUrl(u) }
             "nt.focus" -> if (t.isNewTab) focusAddress()
             "nt.ready" -> if (t.isNewTab) fillNewTab(t)
             "nt.private" -> if (t.isNewTab) openTab(homeUrl(), true, true, null)
@@ -807,7 +949,12 @@ class MainActivity : AppCompatActivity() {
             updateTabCount()
         }
         fun drop(note: String?) {
-            destroyView(p)
+            // often called from inside the new tab's own page events: let go of it now, destroy it a moment later
+            val wv = p.webView
+            p.webView = null
+            if (wv != null) Work.ui {
+                try { wv.stopLoading(); wv.webChromeClient = null; wv.destroy() } catch (_: Exception) { }
+            }
             if (note != null && opener === current) snack(note)
         }
         when {
@@ -855,6 +1002,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** A new tab that hasn't gone anywhere yet: still loading (a slow connection) → wait longer; nothing at all → drop it. */
+    private fun checkPopupLater(p: Tab, tries: Int) {
+        Work.uiDelayed(4000) {
+            if (p.popupOpener == null) return@uiDelayed
+            val wv = p.webView ?: return@uiDelayed
+            val now = wv.url
+            when {
+                now != null && (now.startsWith("http://") || now.startsWith("https://")) -> decidePopup(p, now)
+                p.progress < 100 && tries < 5 -> checkPopupLater(p, tries + 1)
+                else -> decidePopup(p, "about:blank") // it never went anywhere
+            }
+        }
+    }
+
     private fun jsNum(d: Double): String = if (d == Math.floor(d)) d.toLong().toString() else d.toString()
 
     private fun copyText(text: String) {
@@ -886,7 +1047,8 @@ class MainActivity : AppCompatActivity() {
     private fun errorPage(url: String, why: String): String {
         val host = TextUtils_html(Uri.parse(url).host ?: url)
         val reason = TextUtils_html(why.removePrefix("net::"))
-        return """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+        val quoted = JSONObject.quote(url) // safe inside the script: "</" comes out as "<\/"
+        return """<!DOCTYPE html><html><head><title>$ERROR_TITLE</title><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
 <style>body{font-family:system-ui,Roboto,sans-serif;margin:0;padding:28vh 28px 0;color:#202124;background:#fff}
 @media (prefers-color-scheme:dark){body{background:#1f2023;color:#e8eaed}.r{color:#9aa0a6}}
 h1{font-size:22px;font-weight:600;margin:16px 0 8px}.r{color:#5f6368;font-size:14px;line-height:1.5}
@@ -894,7 +1056,13 @@ button{margin-top:28px;border:0;border-radius:22px;padding:12px 26px;font-size:1
 svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
 <svg viewBox="0 0 24 24"><path d="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM13,17h-2v-2h2v2zM13,13h-2V7h2v6z"/></svg>
 <h1>Can't reach this page</h1><div class="r">$host didn't answer. Check your internet connection, then try again.<br><small>$reason</small></div>
-<button onclick="location.reload()">Try again</button></body></html>"""
+<button id="retry">Try again</button>
+<script>
+var U = $quoted;
+function tell(o) { try { SwiftletAndroid.post(JSON.stringify(o)); return true; } catch (e) { return false; } }
+tell({ cmd: 'err.page', url: U });
+document.getElementById('retry').onclick = function () { if (!tell({ cmd: 'err.retry', url: U })) location.href = U; };
+</script></body></html>"""
     }
 
     @Suppress("FunctionName")
@@ -931,7 +1099,7 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             override fun afterTextChanged(s: Editable?) {
                 if (!suppressWatcher && urlInput.hasFocus()) {
                     updateSuggestions(s?.toString() ?: "")
-                    btnReload.setImageResource(R.drawable.ic_close)
+                    setReloadIcon(R.drawable.ic_close)
                 }
             }
         })
@@ -946,8 +1114,9 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
                 if (urlInput.text.isEmpty()) urlInput.clearFocus() else urlInput.setText("")
                 return@setOnClickListener
             }
-            val wv = current?.webView ?: return@setOnClickListener
-            if (current?.loading == true) wv.stopLoading() else wv.reload()
+            val t = current ?: return@setOnClickListener
+            val wv = t.webView ?: return@setOnClickListener
+            if (t.loading) wv.stopLoading() else reloadTab(t)
         }
         btnSite.setOnClickListener {
             val t = current
@@ -998,14 +1167,17 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
         val looksUrl = !q.contains(' ') && (q.contains('.') || q.startsWith("localhost"))
         if (looksUrl) rows.add(Suggestion(Suggestion.URL, q, "Open this address", normalize(q) ?: q, q))
         rows.add(Suggestion(Suggestion.SEARCH, q, "Search " + Prefs.engineName, Prefs.searchUrl(q), q))
-        val ql = q.lowercase(Locale.ROOT)
         val seen = mutableSetOf<String>()
-        Store.bookmarks.filter { it.title.lowercase(Locale.ROOT).contains(ql) || it.url.lowercase(Locale.ROOT).contains(ql) }.take(3).forEach {
+        // no lower-case copies of every entry at each key press; stops looking once there's enough
+        Store.bookmarks.asSequence().filter { it.title.contains(q, true) || it.url.contains(q, true) }.take(3).forEach {
             if (seen.add(it.url)) rows.add(Suggestion(Suggestion.BOOKMARK, it.title, displayUrl(it.url), it.url, it.url))
         }
-        Store.history.filter { it.title.lowercase(Locale.ROOT).contains(ql) || it.url.lowercase(Locale.ROOT).contains(ql) }.take(4).forEach {
-            if (seen.add(it.url)) rows.add(Suggestion(Suggestion.HISTORY, it.title.ifBlank { displayUrl(it.url) }, displayUrl(it.url), it.url, it.url))
-        }
+        // history: the site you're typing first ("you" → youtube.com), then the most visited, then the most recent
+        Store.history.asSequence().filter { it.url.contains(q, true) || it.title.contains(q, true) }.take(60)
+            .sortedByDescending { (if (displayUrl(it.url).startsWith(q, true)) 100000 else 0) + it.visits }
+            .take(4).forEach {
+                if (seen.add(it.url)) rows.add(Suggestion(Suggestion.HISTORY, it.title.ifBlank { displayUrl(it.url) }, displayUrl(it.url), it.url, it.url))
+            }
         suggestAdapter.set(rows)
         if (current?.private == true) return
         Work.bg {
@@ -1046,7 +1218,7 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             suppressWatcher = false
         }
         urlInput.hint = getString(if (t.private) R.string.private_hint else R.string.address_hint)
-        btnReload.setImageResource(if (editing) R.drawable.ic_close else if (t.loading) R.drawable.ic_close else R.drawable.ic_refresh)
+        setReloadIcon(if (editing || t.loading) R.drawable.ic_close else R.drawable.ic_refresh)
         btnReload.visibility = if (t.isNewTab && !editing) View.GONE else View.VISIBLE
         val foreign = !t.pageLang.isNullOrEmpty() && !t.pageLang!!.startsWith("en", true)
         btnTranslate.visibility = if (!editing && web && Prefs.translateButton && (foreign || t.trOn)) View.VISIBLE else View.GONE
@@ -1083,7 +1255,14 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             progress.visibility = View.VISIBLE
             progress.setProgressCompat(t.progress.coerceAtLeast(5), true)
         } else progress.visibility = View.GONE
-        if (!urlInput.hasFocus()) btnReload.setImageResource(if (t.loading) R.drawable.ic_close else R.drawable.ic_refresh)
+        if (!urlInput.hasFocus()) setReloadIcon(if (t.loading) R.drawable.ic_close else R.drawable.ic_refresh)
+    }
+
+    /** The icon is only replaced when it changes (this runs at every step of a page's loading). */
+    private fun setReloadIcon(res: Int) {
+        if (reloadIcon == res) return
+        reloadIcon = res
+        btnReload.setImageResource(res)
     }
 
     private var privateLook: Boolean? = null
@@ -1210,10 +1389,7 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             if (closedTabs.isNotEmpty()) pm.menu.add(0, 2, 1, "Reopen closed tab")
             pm.setOnMenuItemClickListener {
                 when (it.itemId) {
-                    1 -> {
-                        tabs.filter { t -> t.private == switcherPrivate }.forEach { t -> closeTab(t, false) }
-                        refreshSwitcher()
-                    }
+                    1 -> closeAll(switcherPrivate)
                     2 -> reopenClosedTab()
                 }
                 true
@@ -1302,8 +1478,9 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             val site = t.adSite
             if (Prefs.adBlock && site != null) {
                 val allowed = AdBlock.allowedOn(site)
-                items += MenuEntry(R.drawable.ic_shield, if (allowed) "Ads allowed here" else "${t.adsBlocked} ads blocked", !allowed) {
+                items += MenuEntry(R.drawable.ic_shield, if (allowed) "Ads allowed here" else "${t.adsBlocked.get()} ads blocked", !allowed) {
                     AdBlock.setAllowed(site, !allowed)
+                    refreshPageScripts()
                     t.webView?.reload()
                     snack(if (allowed) "Blocking ads on $site again" else "Ads allowed on $site")
                 }
@@ -1419,8 +1596,8 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
         fun add(l: String, a: () -> Unit) { labels.add(l); acts.add(a) }
         if (!link.isNullOrEmpty() && !link.startsWith("javascript:")) {
             add("Open in new tab") {
-                openTab(link, t.private, false, t)
-                snack("Opened in a new tab", "Switch") { tabs.lastOrNull { it.url == link }?.let { selectTab(it) } }
+                val opened = openTab(link, t.private, false, t)
+                snack("Opened in a new tab", "Switch") { if (tabs.contains(opened)) selectTab(opened) }
             }
             if (!t.private) add("Open in private tab") { openTab(link, true, true, null) }
             add("Copy link address") { copyText(link) }
@@ -1460,15 +1637,15 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
     // ================================================================== downloads
 
     private fun startDownload(t: Tab, url: String, ua: String?, cd: String?, mime: String?) {
-        if (url.startsWith("blob:")) {
-            t.blobPendingAt = System.currentTimeMillis()
-            val name = android.webkit.URLUtil.guessFileName(url, cd, mime)
-            t.webView?.evaluateJavascript(Downloads.blobScript(url, name), null)
-            snack("Saving $name…")
-            return
-        }
         val go = {
-            if (url.startsWith("data:")) {
+            if (url.startsWith("blob:")) {
+                // the name: the page's own (download="…"), else what the engine was told, else "download" + the type's extension
+                val name = if (cd.isNullOrBlank()) "" else Downloads.fileName(url, cd, mime)
+                t.blobName = name.ifEmpty { "download" }
+                t.blobPendingAt = System.currentTimeMillis()
+                t.webView?.evaluateJavascript(Downloads.blobScript(url, name), null)
+                snack("Saving the file…")
+            } else if (url.startsWith("data:")) {
                 val name = Downloads.saveDataUrl(this, url, null, t.url)
                 if (name != null) snack("Saved $name in Downloads", "Open") { Store.downloads.firstOrNull()?.let { Downloads.open(this, it) } }
                 else snack("Couldn't save this file")
@@ -1644,8 +1821,8 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
         if (Prefs.adBlock && site != null) {
             val sw = MaterialSwitch(this)
             sw.isChecked = !AdBlock.allowedOn(site)
-            sw.setOnCheckedChangeListener { _, on -> AdBlock.setAllowed(site, !on); changed = true }
-            col.addView(row(R.drawable.ic_shield, "Block ads on this site", "${t.adsBlocked} blocked on this page", sw, null))
+            sw.setOnCheckedChangeListener { _, on -> AdBlock.setAllowed(site, !on); refreshPageScripts(); changed = true }
+            col.addView(row(R.drawable.ic_shield, "Block ads on this site", "${t.adsBlocked.get()} blocked on this page", sw, null))
         }
         col.addView(row(R.drawable.ic_cookie, "Cookies and site data", "Delete them (you'll probably be signed out)", null) {
             dlg.dismiss()
@@ -1694,7 +1871,18 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        // Sideways only for wide videos: an upright one (Shorts, Reels, a phone video) stays upright, like Chrome.
+        videoW = 0; videoH = 0
+        val wv = current?.webView
+        if (wv == null) { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE; return }
+        wv.evaluateJavascript(VIDEO_SHAPE_JS) { res ->
+            if (customView !== view) return@evaluateJavascript
+            val shape = res?.trim('"') ?: ""
+            videoW = shape.substringBefore('x').toIntOrNull() ?: 0
+            videoH = shape.substringAfter('x', "").toIntOrNull() ?: 0
+            if (videoW <= 0 || videoH <= 0 || videoW >= videoH) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            if (Build.VERSION.SDK_INT >= 31 && Prefs.pip) try { setPictureInPictureParams(pipParams(true)) } catch (_: Exception) { }
+        }
     }
 
     private fun exitFullscreen() {
@@ -1709,6 +1897,7 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
         rootFrame.requestApplyInsets()
         customCallback?.onCustomViewHidden()
         customCallback = null
+        if (Build.VERSION.SDK_INT >= 31) try { setPictureInPictureParams(pipParams(false)) } catch (_: Exception) { }
     }
 
     // ================================================================== translate
@@ -1800,11 +1989,17 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
 
     // ================================================================== New tab page
 
+    // the New tab page's icons, made once per icon (not again each time the page is shown)
+    private val iconDataCache = HashMap<String, Pair<Bitmap, String>>()
+
     private fun iconData(host: String): String? {
         val bmp = Store.icon(host) ?: return null
+        iconDataCache[host]?.let { if (it.first === bmp) return it.second }
         val out = java.io.ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
-        return "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        val data = "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        iconDataCache[host] = Pair(bmp, data)
+        return data
     }
 
     /** Hides a site from the New tab shortcuts (its history stays). */
@@ -1887,6 +2082,13 @@ svg{width:56px;height:56px;fill:#9aa0a6}</style></head><body>
         // keeps the tabs (private ones too) when the screen is rebuilt for light / dark mode
         private var survivingTabs: List<SavedTab>? = null
         private var survivingSelected = 0
+        private const val ERROR_TITLE = "Can't reach this page"
+
+        /** "1920x1080" for the video being shown full screen (or the one playing), "" if none can be seen. */
+        private const val VIDEO_SHAPE_JS = "(function(){var e=document.fullscreenElement||document.webkitFullscreenElement;" +
+            "var v=e?(e.tagName==='VIDEO'?e:e.querySelector('video')):null;" +
+            "if(!v){var a=document.querySelectorAll('video');for(var i=0;i<a.length;i++){if(!a[i].paused){v=a[i];break;}}}" +
+            "return v&&v.videoWidth?v.videoWidth+'x'+v.videoHeight:'';})()"
     }
 }
 

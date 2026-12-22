@@ -95,6 +95,12 @@
             app:title="Pull down to refresh"
             app:defaultValue="true"
             app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            app:key="pip"
+            app:title="Picture-in-picture"
+            app:summary="A full-screen video keeps playing in a small window when you go to the home screen or another app"
+            app:defaultValue="true"
+            app:iconSpaceReserved="false" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Translate and AI chats" app:iconSpaceReserved="false">

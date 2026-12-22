@@ -808,7 +808,19 @@ namespace Swiftlet
                     g.DrawArc(p, Rectangle.Inflate(ir, -S(1), -S(1)), angle, 260);
                 }
             }
-            else if (t.Favicon != null) g.DrawImage(t.Favicon, ir);
+            else if (t.Favicon != null)
+            {
+                if (t.Asleep)
+                {
+                    // a sleeping tab: its icon is faded, like Edge
+                    using (var ia = new System.Drawing.Imaging.ImageAttributes())
+                    {
+                        ia.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = 0.45f });
+                        g.DrawImage(t.Favicon, ir, 0, 0, t.Favicon.Width, t.Favicon.Height, GraphicsUnit.Pixel, ia);
+                    }
+                }
+                else g.DrawImage(t.Favicon, ir);
+            }
             else
             {
                 // generic globe

@@ -33,7 +33,9 @@ namespace Swiftlet
         public bool TrOn, TrAllowed, TrUi;  // page shown in English / page may ask for translations / a bubble or picture overlay is open
         public string PageLang;            // the page's language as it reports it ("" = unknown, "other" = not English by the look of it)
         public string TrStickySite;        // keep translating pages of this site in this tab (until "Show original")
-        public DateTime TrPickAt, ChatPendingAt;
+        public DateTime TrPickAt, ChatPendingAt, HidePickAt;
+        public DateTime HiddenAt = DateTime.Now;   // when it last went to the background
+        public bool Asleep;                        // put to sleep to save memory (wakes up when shown)
 
         public string Url => Navigating ?? (Core != null ? Core.Source : PendingUrl);
     }

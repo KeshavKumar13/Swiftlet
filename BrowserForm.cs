@@ -126,6 +126,7 @@ namespace Swiftlet
             tabStrip.NewTabClicked += () => NewTab();
             tabStrip.TabsReordered += () => ScheduleSessionSave();
             StartEnginePanelWatch();
+            StartSleepTimer();
             tabStrip.TabTornOff += (t, pt) => TearOff(t, pt);
             tabStrip.WindowDragRequested += DragWindowByTab;
             tabStrip.TabDraggedOutside += pt =>
@@ -1729,6 +1730,7 @@ namespace Swiftlet
                     bool open;
                     try { open = core.IsDefaultDownloadDialogOpen; } catch { return; }
                     if (!open) return;
+                    if (tab == Current) WatchEnginePanel();
                     if ((DateTime.Now - Downloads.ConfirmAt).TotalSeconds > 3)
                     {
                         // not opened by Swiftlet on purpose: close it. If no program just started downloading,
@@ -1995,6 +1997,12 @@ namespace Swiftlet
             if (prev != tab && findBar.Visible) HideFind();
             if (prev != tab) { ClosePicker(); if (saveBar.Visible) HideSaveBar(); }
             if (fullscreen && (tab.Core == null || !tab.Core.ContainsFullScreenElement)) SetFullscreen(false);
+            if (prev != tab)
+            {
+                if (prev != null && !prev.Closed) prev.HiddenAt = DateTime.Now;
+                WakeTab(tab);
+                WatchEnginePanel();
+            }
             tabStrip.Invalidate();
             UpdateChrome();
             if (tab.Ready && !string.IsNullOrEmpty(tab.Url) && !AppEnv.IsNewTab(tab.Url)) tab.View.Focus();
@@ -2166,21 +2174,92 @@ namespace Swiftlet
         /// </summary>
         void StartEnginePanelWatch()
         {
+            // Only ticks while the engine's panel is open (it used to check twice a second all the time).
             enginePanelTimer = new System.Windows.Forms.Timer { Interval = 500 };
             enginePanelTimer.Tick += (s, e) =>
             {
                 var core = Current?.Core;
-                if (core == null) return;
+                bool open = false;
+                try { open = core != null && core.IsDefaultDownloadDialogOpen; } catch { }
+                if (!open) { enginePanelTimer.Stop(); return; }
                 try
                 {
-                    if (!core.IsDefaultDownloadDialogOpen) return;
                     bool waitingForKeep = Downloads.Items.Any(d => d.NeedsOk && d.Core == core && d.State == "progress");
                     if (!waitingForKeep && (DateTime.Now - Downloads.ConfirmAt).TotalSeconds > 3) core.CloseDefaultDownloadDialog();
                 }
                 catch { }
             };
-            enginePanelTimer.Start();
             FormClosed += (s, e) => enginePanelTimer.Dispose();
+        }
+
+        // ================================================================== sleeping tabs (like Edge)
+        // A tab you haven't looked at for a while stops using the processor and gives back most of its memory.
+        // It wakes up as soon as it's shown again, exactly where it was. Tabs playing sound never sleep.
+
+        System.Windows.Forms.Timer sleepTimer;
+        bool sleepRunning;
+
+        void StartSleepTimer()
+        {
+            sleepTimer = new System.Windows.Forms.Timer { Interval = 60000 };
+            sleepTimer.Tick += (s, e) => SleepIdleTabs();
+            sleepTimer.Start();
+            FormClosed += (s, e) => sleepTimer.Dispose();
+        }
+
+        async void SleepIdleTabs()
+        {
+            int minutes = AppSettings.Current.SleepTabsAfter;
+            if (minutes <= 0 || IsDisposed || sleepRunning) return;
+            sleepRunning = true;
+            try { await SleepIdleTabs(minutes); }
+            finally { sleepRunning = false; }
+        }
+
+        async Task SleepIdleTabs(int minutes)
+        {
+            foreach (var t in tabStrip.Tabs.ToList())
+            {
+                if (t == Current || t.Closed || t.Asleep || !t.Ready || t.PlayingAudio || t.View == null || t.View.Visible) continue;
+                if ((DateTime.Now - t.HiddenAt).TotalMinutes < minutes) continue;
+                var core = t.Core;
+                if (core == null) continue;
+                if (Downloads.Items.Any(d => d.Core == core && d.State == "progress")) continue; // a file is still coming from it
+                bool ok = false;
+                try
+                {
+                    core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+                    ok = await core.TrySuspendAsync();
+                }
+                catch { }
+                if (t.Closed) continue;
+                if (!ok || t == Current)
+                {
+                    // it couldn't sleep (busy page) or was opened meanwhile: try again after another while
+                    if (ok) try { core.Resume(); } catch { }
+                    try { core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
+                    t.HiddenAt = DateTime.Now;
+                    continue;
+                }
+                t.Asleep = true;
+            }
+            if (!IsDisposed) tabStrip.Invalidate();
+        }
+
+        void WakeTab(BrowserTab t)
+        {
+            if (t == null || !t.Asleep) return;
+            t.Asleep = false;
+            var core = t.Core;
+            if (core == null) return;
+            try { core.Resume(); } catch { }
+            try { core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
+        }
+
+        /// <summary>The engine's download panel may be open in the shown tab: watch it until it closes.</summary>
+        void WatchEnginePanel()
+        {
+            try { if (enginePanelTimer != null && !enginePanelTimer.Enabled && !IsDisposed) enginePanelTimer.Start(); } catch { }
         }
 
         // ================================================================== right-click menu additions
@@ -2277,7 +2356,7 @@ namespace Swiftlet
                         Cmd("View page source", () => AddTab("view-source:" + pageUrl, true, Next())),
                     });
                     if (AppSettings.Current.AdBlockEnabled)
-                        add.Add(Cmd("Block element…", () => { try { _ = tab.Core?.ExecuteScriptAsync(AdBlock.PickerScript); } catch { } }));
+                        add.Add(Cmd("Block element…", () => { tab.HidePickAt = DateTime.Now; try { _ = tab.Core?.ExecuteScriptAsync(AdBlock.PickerScript); } catch { } }));
                     foreach (var it in add) items.Insert(at++, it);
                 }
             }
@@ -2819,6 +2898,9 @@ namespace Swiftlet
             {
                 case "adblock.hide":
                 {
+                    // only right after you chose "Block element…" (a page can't add rules by itself)
+                    if ((DateTime.Now - tab.HidePickAt).TotalMinutes > 10) return;
+                    tab.HidePickAt = DateTime.MinValue;
                     string site = AdBlock.SiteOf(tab.Url);
                     AdBlock.AddHideRule(site, Str(m, "selector"));
                     return;
@@ -2830,6 +2912,7 @@ namespace Swiftlet
                 case "tr.state":
                 {
                     bool on = m.TryGetValue("on", out var ov) && ov is bool ob && ob;
+                    if (on && !tab.TrAllowed) return; // only translations Swiftlet started (it unlocks Copy)
                     tab.TrOn = on;
                     tab.TrStickySite = on ? AdBlock.SiteOf(tab.Url) : null; // keep translating this site in this tab, like Chrome
                     if (tab == Current) UpdateTranslateButton();
@@ -3453,6 +3536,7 @@ namespace Swiftlet
                 incoming.LastBackupStatus = AppSettings.Current.LastBackupStatus;
                 if (incoming.BackupIntervalHours < 1) incoming.BackupIntervalHours = 24;
                 if (incoming.BackupKeep < 1) incoming.BackupKeep = 10;
+                if (incoming.SleepTabsAfter < 0) incoming.SleepTabsAfter = 0;
                 AppSettings.Current = incoming;
                 Theme.Apply(incoming.Theme);
                 AppSettings.Save(); // raises Changed -> every window re-applies
@@ -3470,8 +3554,12 @@ namespace Swiftlet
             {
                 // ad blocker: request filter only while it's on (so it costs nothing when off)
                 bool want = AppSettings.Current.AdBlockEnabled;
-                if (want && !tab.AdFilterOn) core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
-                else if (!want && tab.AdFilterOn) core.RemoveWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+                if (want != tab.AdFilterOn)
+                    foreach (var kind in AdRequestKinds)
+                    {
+                        if (want) core.AddWebResourceRequestedFilter("*", kind);
+                        else core.RemoveWebResourceRequestedFilter("*", kind);
+                    }
                 tab.AdFilterOn = want;
                 if (tab.AdScriptId != null) core.RemoveScriptToExecuteOnDocumentCreated(tab.AdScriptId);
                 tab.AdScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(AdBlock.Script());
@@ -3486,16 +3574,26 @@ namespace Swiftlet
 
         // ================================================================== ad blocker
 
+        // The kinds of requests ads and trackers use. Video and audio pieces, fonts, subtitles and app manifests
+        // are left alone: a page can make hundreds of those, and each one checked would wait for this window.
+        static readonly CoreWebView2WebResourceContext[] AdRequestKinds =
+        {
+            CoreWebView2WebResourceContext.Document, CoreWebView2WebResourceContext.Script, CoreWebView2WebResourceContext.Image,
+            CoreWebView2WebResourceContext.XmlHttpRequest, CoreWebView2WebResourceContext.Fetch, CoreWebView2WebResourceContext.Ping,
+            CoreWebView2WebResourceContext.Stylesheet, CoreWebView2WebResourceContext.Other,
+        };
+
         void OnResourceRequested(BrowserTab tab, CoreWebView2WebResourceRequestedEventArgs e)
         {
             if (!tab.AdFilterOn || tab.Env == null || tab.AdSite == null) return;
             string uri = e.Request.Uri;
             if (e.ResourceContext == CoreWebView2WebResourceContext.Document && uri == tab.MainNavUri) return; // the page itself
-            if (!uri.StartsWith("http", StringComparison.OrdinalIgnoreCase) || AdBlock.AllowedOn(tab.AdSite)) return;
-            if (!Uri.TryCreate(uri, UriKind.Absolute, out var u)) return;
-            string host = u.Host.ToLowerInvariant();
-            if (host == tab.AdSite || host.EndsWith("." + tab.AdSite)) return; // the site's own servers
-            if (!AdBlock.IsBlocked(host)) return;
+            // cheapest checks first: most requests aren't ads, so the allow list is only looked at before blocking
+            string host = AdBlock.HostOf(uri);
+            if (host == null) return;
+            string site = tab.AdSite;
+            if (host == site || (host.Length > site.Length && host.EndsWith(site, StringComparison.Ordinal) && host[host.Length - site.Length - 1] == '.')) return; // the site's own servers
+            if (!AdBlock.IsBlocked(host) || AdBlock.AllowedOn(site)) return;
             try { e.Response = tab.Env.CreateWebResourceResponse(null, 403, "Blocked by Swiftlet", ""); } catch { return; }
             tab.AdsBlocked++;
             AdBlock.TotalBlocked++;

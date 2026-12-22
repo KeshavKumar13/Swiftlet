@@ -134,6 +134,11 @@ class ListActivity : AppCompatActivity() {
         if (mode == "downloads") reload() // progress
     }
 
+    override fun onPause() {
+        super.onPause()
+        Store.flush()
+    }
+
     private fun confirm(q: String, yes: () -> Unit) {
         MaterialAlertDialogBuilder(this).setTitle(q).setPositiveButton("Yes") { _, _ -> yes() }.setNegativeButton("Cancel", null).show()
     }

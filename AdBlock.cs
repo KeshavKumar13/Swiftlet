@@ -166,11 +166,48 @@ namespace Swiftlet
             return h.StartsWith("www.") ? h.Substring(4) : h;
         }
 
+        static List<string> allowFrom;
+        static HashSet<string> allowSet = new HashSet<string>();
+
         public static bool AllowedOn(string site)
         {
             if (string.IsNullOrEmpty(site)) return true;
             var list = AppSettings.Current.AdBlockAllowSites;
-            return list != null && list.Any(s => site == s || site.EndsWith("." + s));
+            if (list == null || list.Count == 0) return false;
+            if (!ReferenceEquals(list, allowFrom))
+            {
+                allowSet = new HashSet<string>(list.Where(s => !string.IsNullOrEmpty(s)), StringComparer.OrdinalIgnoreCase);
+                allowFrom = list;
+            }
+            // the site itself or a parent domain of it ("news.example.com" is allowed when "example.com" is)
+            string h = site;
+            while (true)
+            {
+                if (allowSet.Contains(h)) return true;
+                int dot = h.IndexOf('.');
+                if (dot < 0) return false;
+                h = h.Substring(dot + 1);
+            }
+        }
+
+        /// <summary>"https://user@Ads.Example.com:8080/x?y" → "ads.example.com" (null if it isn't a web address).
+        /// Faster than building a Uri for every request the page makes.</summary>
+        public static string HostOf(string uri)
+        {
+            if (uri == null || !uri.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return null;
+            int s = uri.IndexOf("://", StringComparison.Ordinal);
+            if (s < 0 || s > 5) return null;
+            s += 3;
+            int e = s;
+            while (e < uri.Length && uri[e] != '/' && uri[e] != '?' && uri[e] != '#') e++;
+            if (e == s) return null;
+            int at = uri.LastIndexOf('@', e - 1, e - s);
+            if (at >= 0) s = at + 1;
+            if (s < uri.Length && uri[s] == '[') return null; // IPv6 address: never on the lists
+            int colon = uri.IndexOf(':', s, e - s);
+            if (colon >= 0) e = colon;
+            if (e <= s) return null;
+            return uri.Substring(s, e - s).ToLowerInvariant();
         }
 
         public static void SetAllowed(string site, bool allowed)

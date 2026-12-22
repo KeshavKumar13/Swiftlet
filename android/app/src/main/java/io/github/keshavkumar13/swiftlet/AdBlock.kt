@@ -28,6 +28,8 @@ object AdBlock {
         "adskeeper.com", "admaven.com", "hilltopads.net", "clickadu.com", "a-ads.com", "coinzilla.com", "ad.plus", "adsterra.com",
     )
 
+    /** The setting, kept here so the page engine's threads don't read the settings file for every request. */
+    @Volatile var enabled = true
     @Volatile private var blocked: Set<String> = HashSet(seed)
     @Volatile private var exceptions: Set<String> = emptySet()
     @Volatile var domainCount = seed.size

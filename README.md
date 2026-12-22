@@ -43,7 +43,7 @@ Works on phones and tablets with **Android 7.0 or newer**.
 
 Swiftlet for Android checks GitHub for updates once a day and offers to install them (or **Settings → Check for updates now**).
 
-**What it has:** tabs with a card view and private tabs (with their own cookies), a New tab page with your most-visited sites and pinned shortcuts, address-bar suggestions, an address bar (with the tab count and menu beside it, like Chrome) at the top or the bottom, shortcuts to sites on your phone's Home screen, Clear browsing data by time range (15 minutes to all time), bookmarks (import and export HTML files from Chrome, Firefox or Swiftlet for Windows), history, downloads, the ad and tracker blocker, **Translate to English** for whole pages and selected text, **Save chat** for ChatGPT, Claude and Grok (PDF, web page, Markdown, text), site permissions under the padlock (camera, microphone, location, cookies), find in page, desktop sites, dark mode for websites, pull to refresh, full-screen video, Add to Home screen, Print / save as PDF, and opening links shared from other apps.
+**What it has:** tabs with a card view and private tabs (with their own cookies), a New tab page with your most-visited sites and pinned shortcuts, address-bar suggestions, an address bar (with the tab count and menu beside it, like Chrome) at the top or the bottom, shortcuts to sites on your phone's Home screen, Clear browsing data by time range (15 minutes to all time), bookmarks (import and export HTML files from Chrome, Firefox or Swiftlet for Windows), history, downloads, the ad and tracker blocker, **Translate to English** for whole pages and selected text, **Save chat** for ChatGPT, Claude and Grok (PDF, web page, Markdown, text), site permissions under the padlock (camera, microphone, location, cookies), find in page, desktop sites, dark mode for websites, pull to refresh, full-screen video (upright videos stay upright) with **picture-in-picture** when you leave the app, Add to Home screen, Print / save as PDF, and opening links shared from other apps.
 
 Android doesn't let browsers like Swiftlet run Chrome or Firefox extensions, and Tor windows aren't in the Android version.
 
@@ -66,6 +66,7 @@ You can also check any time from **⋯ → Check for updates**, or turn automati
 - Right-click a bookmark to open it in a new tab, new window or private window, or copy its link; right-click a folder to open all of it in tabs, a new window or a private window.
 - A full right-click menu: open links in a new tab, window or private window; search, translate or go to selected text; open images or search them with Google Lens; take a screenshot, translate the page, view its source, or **Block element…** to hide any part of a site for good.
 - Find on page, zoom with a % indicator, full screen and printing.
+- **Sleeping tabs.** A tab you haven't looked at for a while (1 hour unless you change it in **Settings → Performance**) stops using the processor and frees most of its memory; its icon fades. It wakes up instantly when you click it. Tabs playing sound never sleep.
 - **On startup:** open the New Tab page, continue where you left off, or open your home page.
 - **Restore previous session**, **Reopen closed tab** and **Reopen closed window**.
 - Themes (System, Light, Dark, Blue, Green, Purple, Rose), with an option to make websites follow the dark theme.
