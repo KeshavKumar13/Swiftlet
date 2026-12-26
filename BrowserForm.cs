@@ -1421,15 +1421,23 @@ namespace Swiftlet
         int crashReloads;
         DateTime lastCrash;
 
+        static bool engineGoneAsked;   // the engine stopping reaches every tab of every window: ask once
+
         /// <summary>A page (or the whole engine) stopped: reload it, like Chrome's "Aw, Snap!" page offers.</summary>
         void OnEngineFailed(BrowserTab tab, CoreWebView2ProcessFailedEventArgs e)
         {
-            var kind = e.ProcessFailedKind; // read now: the event's details aren't valid later
+            // read now: the event's details aren't valid later
+            var kind = e.ProcessFailedKind;
+            string detail = kind + " (reason " + e.Reason + ", exit code " + e.ExitCode + (string.IsNullOrEmpty(e.ProcessDescription) ? "" : ", " + e.ProcessDescription) + ")";
+            Diag.Note("engine: " + detail);
+            if (kind != CoreWebView2ProcessFailedKind.RenderProcessUnresponsive) Diag.Write("The page engine reported a failure: " + detail);
             BeginInvoke((Action)(() =>
             {
                 if (IsDisposed || tab.Closed) return;
                 if (kind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
                 {
+                    if (engineGoneAsked) return;
+                    engineGoneAsked = true;
                     if (Msg.Show(this, "The page engine stopped unexpectedly. Restart Swiftlet now? Your tabs will come back.",
                             AppEnv.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                         Updater.Restart();
@@ -1437,19 +1445,33 @@ namespace Swiftlet
                 }
                 if (kind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
                 {
-                    int pick = Msg.Choose(this, "“" + (tab.Title ?? "This page") + "” isn't responding.", AppEnv.AppName, MessageBoxIcon.Warning, "Reload", "Wait");
-                    if (pick == 0) try { tab.Core?.Reload(); } catch { }
+                    // the engine repeats this every few seconds while the page is stuck: one question per tab at a time
+                    if (tab.AskingUnresponsive) return;
+                    tab.AskingUnresponsive = true;
+                    try
+                    {
+                        int pick = Msg.Choose(this, "“" + (tab.Title ?? "This page") + "” isn't responding.", AppEnv.AppName, MessageBoxIcon.Warning, "Reload", "Wait");
+                        if (pick == 0 && !tab.Closed) try { tab.Core?.Reload(); } catch { }
+                    }
+                    finally { tab.AskingUnresponsive = false; }
                     return;
                 }
                 if (kind == CoreWebView2ProcessFailedKind.RenderProcessExited || kind == CoreWebView2ProcessFailedKind.FrameRenderProcessExited)
                 {
-                    // reload once by itself; if it keeps crashing, ask
+                    // reload once by itself; if it keeps crashing, ask (once for the tab, even if several tabs shared the page process)
                     if ((DateTime.Now - lastCrash).TotalSeconds > 30) crashReloads = 0;
                     lastCrash = DateTime.Now;
                     if (kind == CoreWebView2ProcessFailedKind.RenderProcessExited && crashReloads++ < 1) { try { tab.Core?.Reload(); } catch { } return; }
-                    if (kind == CoreWebView2ProcessFailedKind.RenderProcessExited &&
-                        Msg.Choose(this, "“" + (tab.Title ?? "This page") + "” keeps crashing.", AppEnv.AppName, MessageBoxIcon.Warning, "Reload", "Leave it") == 0)
-                        try { tab.Core?.Reload(); } catch { }
+                    if (kind == CoreWebView2ProcessFailedKind.RenderProcessExited && tab == Current && !tab.AskingUnresponsive)
+                    {
+                        tab.AskingUnresponsive = true;
+                        try
+                        {
+                            if (Msg.Choose(this, "“" + (tab.Title ?? "This page") + "” keeps crashing.", AppEnv.AppName, MessageBoxIcon.Warning, "Reload", "Leave it") == 0)
+                                try { tab.Core?.Reload(); } catch { }
+                        }
+                        finally { tab.AskingUnresponsive = false; }
+                    }
                 }
             }));
         }
@@ -1793,6 +1815,7 @@ namespace Swiftlet
             core.NavigationStarting += (s, e) =>
             {
                 if (tab == Current) ClosePicker();
+                Diag.Note(isPrivate ? "open (private window)" : "open " + (Uri.TryCreate(e.Uri, UriKind.Absolute, out var nu) ? nu.Host : "a page"));
                 tab.MainNavUri = e.Uri;
                 tab.TrOn = tab.TrAllowed = tab.TrUi = false;
                 tab.PageLang = null;
@@ -1911,7 +1934,8 @@ namespace Swiftlet
         static readonly string lastLinkKey = "__sw" + Guid.NewGuid().ToString("N").Substring(0, 12);
         static string LastLinkScript =>
             "(function(k){function rec(e){if(e.type==='auxclick'&&e.button!==1)return;var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;" +
-            "try{Object.defineProperty(window,k,{value:{href:a?a.href:'',t:Date.now()},configurable:true,enumerable:false,writable:false});}catch(x){}}" +
+            "try{Object.defineProperty(window,k,{value:{href:a?a.href:'',t:Date.now()},configurable:true,enumerable:false,writable:false});}catch(x){}" +
+            "try{if(a&&window.top===window&&window.chrome&&chrome.webview)chrome.webview.postMessage({cmd:'sw.link',href:a.href});}catch(x){}}" +
             "document.addEventListener('click',rec,true);document.addEventListener('auxclick',rec,true);})('" + lastLinkKey + "');";
 
         static string SiteOfUrl(string url) => AdBlock.SiteOf(url ?? "") ?? "";
@@ -1937,10 +1961,15 @@ namespace Swiftlet
             if (site.Length > 0 && st.PopupBlockSites.Contains(site)) return false;
             if (site.Length > 0 && st.PopupAllowSites.Contains(site)) return true;
             if (site.Length > 0 && site == toSite) return true;                           // the site's own pages, sign-in windows
+            // the link you just clicked opens in a new tab (target=_blank, Ctrl+click, middle click)
+            if ((DateTime.Now - opener.LastLinkAt).TotalSeconds < 3 && SameUrl(opener.LastLinkHref, uri)) return true;
             try
             {
-                // the link you just clicked opens in a new tab (target=_blank, Ctrl+click, middle click)
-                string js = await opener.Core.ExecuteScriptAsync("JSON.stringify(window['" + lastLinkKey + "']||null)");
+                // Not told yet: ask the page, but never wait long. While a new tab is being decided the page itself
+                // is paused, and waiting on it with no limit could freeze that tab for good.
+                var ask = opener.Core.ExecuteScriptAsync("JSON.stringify(window['" + lastLinkKey + "']||null)");
+                if (await Task.WhenAny(ask, Task.Delay(400)) != ask) throw new TimeoutException();
+                string js = ask.Result;
                 var raw = js == "null" ? null : new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<string>(js);
                 if (!string.IsNullOrEmpty(raw) && raw != "null")
                 {
@@ -1952,16 +1981,26 @@ namespace Swiftlet
                 }
             }
             catch { }
-            // ask
+            // ask — one question at a time: while it's on screen, more tabs the page tries to open are blocked
+            if (popupAsking) { Diag.Note("pop-up blocked while asking"); return false; }
             string fromHost = Uri.TryCreate(from, UriKind.Absolute, out var fu) ? fu.Host : "This site";
             string shown = string.IsNullOrEmpty(uri) || uri == "about:blank" ? "a blank page" : (uri.Length > 90 ? uri.Substring(0, 90) + "…" : uri);
-            int pick = Msg.Choose(this, fromHost + " wants to open a new tab:\n\n" + shown + "\n\nSites like this often open ads this way.",
-                "Pop-up", MessageBoxIcon.Warning, "Allow once", "Always allow on " + (site.Length > 0 ? site : "this site"),
-                "Always block on " + (site.Length > 0 ? site : "this site"), "Block"); // Esc = the last one = Block
+            int pick;
+            popupAsking = true;
+            Diag.Note("asking about a pop-up from " + site);
+            try
+            {
+                pick = Msg.Choose(this, fromHost + " wants to open a new tab:\n\n" + shown + "\n\nSites like this often open ads this way.",
+                    "Pop-up", MessageBoxIcon.Warning, "Allow once", "Always allow on " + (site.Length > 0 ? site : "this site"),
+                    "Always block on " + (site.Length > 0 ? site : "this site"), "Block"); // Esc = the last one = Block
+            }
+            finally { popupAsking = false; }
             if (pick == 1 && site.Length > 0) { st.PopupAllowSites.Add(site); AppSettings.Save(); }
             if (pick == 2 && site.Length > 0) { st.PopupBlockSites.Add(site); AppSettings.Save(); }
             return pick == 0 || pick == 1;
         }
+
+        bool popupAsking;
 
         async void OnNewWindowRequested(BrowserTab opener, CoreWebView2NewWindowRequestedEventArgs e)
         {
@@ -2242,6 +2281,7 @@ namespace Swiftlet
                     continue;
                 }
                 t.Asleep = true;
+                Diag.Note("tab asleep");
             }
             if (!IsDisposed) tabStrip.Invalidate();
         }
@@ -2250,6 +2290,7 @@ namespace Swiftlet
         {
             if (t == null || !t.Asleep) return;
             t.Asleep = false;
+            Diag.Note("tab woken");
             var core = t.Core;
             if (core == null) return;
             try { core.Resume(); } catch { }
@@ -2896,6 +2937,10 @@ namespace Swiftlet
         {
             switch (Str(m, "cmd"))
             {
+                case "sw.link": // the link you just clicked (a new tab it opens is yours, not a pop-up)
+                    tab.LastLinkHref = Str(m, "href");
+                    tab.LastLinkAt = DateTime.Now;
+                    return;
                 case "adblock.hide":
                 {
                     // only right after you chose "Block element…" (a page can't add rules by itself)
@@ -3561,11 +3606,20 @@ namespace Swiftlet
                         else core.RemoveWebResourceRequestedFilter("*", kind);
                     }
                 tab.AdFilterOn = want;
-                if (tab.AdScriptId != null) core.RemoveScriptToExecuteOnDocumentCreated(tab.AdScriptId);
-                tab.AdScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(AdBlock.Script());
-
-                if (tab.YtScriptId != null) core.RemoveScriptToExecuteOnDocumentCreated(tab.YtScriptId);
-                tab.YtScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(YouTube.Script());
+                // Settings can change again before this finishes. Each run takes the old scripts off first, and a run
+                // that's been overtaken takes its own back off: before, two quick changes left an extra copy of the
+                // ad and YouTube scripts in the tab for good, and every page then ran them twice, three times…
+                int run = ++tab.ScriptRun;
+                string oldAd = tab.AdScriptId, oldYt = tab.YtScriptId;
+                tab.AdScriptId = tab.YtScriptId = null;
+                if (oldAd != null) core.RemoveScriptToExecuteOnDocumentCreated(oldAd);
+                if (oldYt != null) core.RemoveScriptToExecuteOnDocumentCreated(oldYt);
+                string ad = await core.AddScriptToExecuteOnDocumentCreatedAsync(AdBlock.Script());
+                if (run != tab.ScriptRun || tab.Closed) { try { core.RemoveScriptToExecuteOnDocumentCreated(ad); } catch { } return; }
+                tab.AdScriptId = ad;
+                string yt = await core.AddScriptToExecuteOnDocumentCreatedAsync(YouTube.Script());
+                if (run != tab.ScriptRun || tab.Closed) { try { core.RemoveScriptToExecuteOnDocumentCreated(yt); } catch { } return; }
+                tab.YtScriptId = yt;
                 if ((core.Source ?? "").IndexOf("youtube", StringComparison.OrdinalIgnoreCase) >= 0)
                     await core.ExecuteScriptAsync(YouTube.UpdateScript());
             }
@@ -3646,6 +3700,7 @@ namespace Swiftlet
         void OnSettingsChanged()
         {
             if (IsDisposed) return;
+            Diag.Note("settings changed");
             Theme.Apply(AppSettings.Current.Theme);
             ApplyTheme();
             ApplySettingsToUi();

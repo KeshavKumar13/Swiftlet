@@ -36,6 +36,10 @@ namespace Swiftlet
         public DateTime TrPickAt, ChatPendingAt, HidePickAt;
         public DateTime HiddenAt = DateTime.Now;   // when it last went to the background
         public bool Asleep;                        // put to sleep to save memory (wakes up when shown)
+        public string LastLinkHref;                // the link last clicked in the page (told by the page itself)
+        public DateTime LastLinkAt;
+        public int ScriptRun;                      // which run of the page-script setup is the latest
+        public bool AskingUnresponsive;            // the "isn't responding" question is on screen for this tab
 
         public string Url => Navigating ?? (Core != null ? Core.Source : PendingUrl);
     }

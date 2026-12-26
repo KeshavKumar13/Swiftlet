@@ -496,7 +496,10 @@ namespace Swiftlet
                 f.ClientSize = new Size(width, y + bh + S(18));
                 Theme.StyleDialog(f);
                 f.Shown += (s, e) => { defaultBtn?.Focus(); Sounds.Chime(); };
-                return ownerForm != null ? f.ShowDialog(ownerForm) : f.ShowDialog();
+                Diag.Note("question: " + f.Text + " — " + (text ?? "").Replace("\n", " "));
+                var answer = ownerForm != null ? f.ShowDialog(ownerForm) : f.ShowDialog();
+                Diag.Note("answered: " + f.Text);
+                return answer;
             }
         }
     }

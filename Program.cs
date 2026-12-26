@@ -21,13 +21,7 @@ namespace Swiftlet
         static void LogError(Exception ex)
         {
             if (ex == null) return;
-            try
-            {
-                Directory.CreateDirectory(AppEnv.DataDir);
-                File.AppendAllText(Path.Combine(AppEnv.DataDir, "errors.log"),
-                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + Application.ProductVersion + "\r\n" + ex + "\r\n\r\n");
-            }
-            catch { }
+            Diag.Write(ex.ToString());
         }
 
         [STAThread] // the page engine (WebView2) and the UI need a single-threaded apartment
@@ -46,12 +40,14 @@ namespace Swiftlet
             Application.ThreadException += (s, e) => LogError(e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => LogError(e.ExceptionObject as Exception);
             Application.SetCompatibleTextRenderingDefault(false);
+            Diag.Start(); // freeze watchdog, and a note if the last run ended without closing properly
             AppEnv.InstallPages();
             Theme.Apply(AppSettings.Current.Theme);
 
             bool importOnly = args.Any(a => a.Equals("--import", StringComparison.OrdinalIgnoreCase));
             string url = args.FirstOrDefault(a => !a.StartsWith("--"));
             Application.Run(new SwiftletContext(url, importOnly, StartPipeServer));
+            Diag.CleanExit();
             GC.KeepAlive(mutex);
         }
 
@@ -254,6 +250,123 @@ namespace Swiftlet
                 env = CoreWebView2Environment.CreateAsync(null, Path.Combine(DataDir, "Profile"), options);
             }
             return env;
+        }
+    }
+
+    /// <summary>
+    /// What Swiftlet was doing, for bug reports (all in errors.log in Swiftlet's data folder):
+    /// the last events before an error; a note when the window stops responding for 10 seconds or more
+    /// (and when it recovers); and, at the next start, a note if Swiftlet closed without shutting down properly
+    /// (a crash Windows ended), with what it was doing just before.
+    /// </summary>
+    static class Diag
+    {
+        static readonly string[] ring = new string[80];
+        static int pos;
+        static readonly object gate = new object();
+        static string LogFile => Path.Combine(AppEnv.DataDir, "errors.log");
+        static string TrailFile => Path.Combine(AppEnv.DataDir, "running.txt"); // exists only while Swiftlet runs
+        static Control ui;
+        static volatile bool dirty;
+
+        public static void Note(string what)
+        {
+            if (string.IsNullOrEmpty(what)) return;
+            if (what.Length > 300) what = what.Substring(0, 300) + "…";
+            lock (gate) { ring[pos % ring.Length] = DateTime.Now.ToString("HH:mm:ss.fff") + "  " + what; pos++; }
+            dirty = true;
+        }
+
+        static string Recent()
+        {
+            var sb = new StringBuilder();
+            lock (gate)
+                for (int i = 0; i < ring.Length; i++)
+                {
+                    string r = ring[(pos + i) % ring.Length];
+                    if (r != null) sb.Append("    ").Append(r).Append("\r\n");
+                }
+            return sb.ToString();
+        }
+
+        static string Memory()
+        {
+            try
+            {
+                using (var p = System.Diagnostics.Process.GetCurrentProcess())
+                    return "memory " + (p.PrivateMemorySize64 >> 20) + " MB, handles " + p.HandleCount + ", GDI " + GetGuiResources(p.Handle, 0) + ", USER " + GetGuiResources(p.Handle, 1);
+            }
+            catch { return ""; }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern int GetGuiResources(IntPtr process, int flags);
+
+        public static void Write(string what)
+        {
+            try
+            {
+                Directory.CreateDirectory(AppEnv.DataDir);
+                var fi = new FileInfo(LogFile);
+                if (fi.Exists && fi.Length > 2 * 1024 * 1024) { File.Delete(LogFile + ".old"); File.Move(LogFile, LogFile + ".old"); }
+                File.AppendAllText(LogFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + Application.ProductVersion + "  " + Memory() + "\r\n" +
+                    what + "\r\nWhat Swiftlet did just before:\r\n" + Recent() + "\r\n");
+            }
+            catch { }
+        }
+
+        public static void Start()
+        {
+            try
+            {
+                Directory.CreateDirectory(AppEnv.DataDir);
+                if (File.Exists(TrailFile))
+                {
+                    // the last run never reached its proper end: it was closed by a crash (or by Windows / Task Manager)
+                    string trail = File.ReadAllText(TrailFile);
+                    File.AppendAllText(LogFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + Application.ProductVersion + "\r\n" +
+                        "The last time, Swiftlet closed without shutting down properly. What it did just before:\r\n" + trail + "\r\n");
+                }
+                File.WriteAllText(TrailFile, "");
+            }
+            catch { }
+            Note("started " + Application.ProductVersion);
+
+            // a hidden control on the UI thread, so the watchdog can check the window is still answering
+            ui = new Control();
+            ui.CreateControl();
+            var _ = ui.Handle;
+            var t = new Thread(Watch) { IsBackground = true, Name = "Swiftlet watchdog", Priority = ThreadPriority.BelowNormal };
+            t.Start();
+        }
+
+        static void Watch()
+        {
+            int sinceSave = 0;
+            while (true)
+            {
+                Thread.Sleep(2000);
+                // the trail of recent events, kept on disk so it survives a crash (written only when something happened)
+                if (dirty && ++sinceSave >= 2)
+                {
+                    sinceSave = 0; dirty = false;
+                    try { File.WriteAllText(TrailFile, Memory() + "\r\n" + Recent()); } catch { }
+                }
+                var answered = new ManualResetEventSlim(false);
+                try { ui.BeginInvoke((Action)(() => answered.Set())); } catch { return; } // shutting down
+                if (answered.Wait(10000)) continue;
+                var stuck = DateTime.Now.AddSeconds(-10);
+                Write("The window stopped responding (no answer for 10 seconds).");
+                try { File.WriteAllText(TrailFile, "(frozen since " + stuck.ToString("HH:mm:ss") + ")  " + Memory() + "\r\n" + Recent()); } catch { }
+                answered.Wait();
+                Note("responding again after " + (int)(DateTime.Now - stuck).TotalSeconds + " seconds");
+                Write("The window is responding again after " + (int)(DateTime.Now - stuck).TotalSeconds + " seconds.");
+            }
+        }
+
+        public static void CleanExit()
+        {
+            try { File.Delete(TrailFile); } catch { }
         }
     }
 }
